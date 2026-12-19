@@ -9,10 +9,10 @@ export interface InfoType {
 }
 
 export const TYPES: Record<TypePrise, InfoType> = {
-  bac: { nom: 'Bac', description: 'Grosse prise où toute la main rentre : facile à tenir.', couleur: 0x3fa34d },
-  reglette: { nom: 'Réglette', description: 'Petit rebord pour le bout des doigts : très exigeant.', couleur: 0xd64545 },
-  pince: { nom: 'Pince', description: 'Prise à serrer entre le pouce et les doigts.', couleur: 0xe8b630 },
-  plat: { nom: 'Plat', description: 'Prise arrondie sans rebord : tient par frottement.', couleur: 0x3d7bd9 },
+  bac: { nom: 'Bac', description: 'Grosse prise où toute la main rentre : facile à tenir.', couleur: 0xe2702a },
+  reglette: { nom: 'Réglette', description: 'Petit rebord pour le bout des doigts : très exigeant.', couleur: 0xd9433a },
+  pince: { nom: 'Pince', description: 'Prise à serrer entre le pouce et les doigts.', couleur: 0x7b4fa0 },
+  plat: { nom: 'Plat', description: 'Prise arrondie sans rebord : tient par frottement.', couleur: 0x2f8fb5 },
 };
 
 export interface Prise {

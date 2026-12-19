@@ -12,6 +12,7 @@ import {
   type Posture,
 } from './grimpeur';
 import { bilan, TENUE, type Bilan, type Etat } from './equilibre';
+import { dessinerPrise } from './dessinPrises';
 
 // Dimensions du mur, en pixels du jeu (le canevas fait 1400 x 1000).
 const MUR = { x: 100, y: 60, largeur: 1200, hauteur: 860 };
@@ -414,33 +415,11 @@ export class MurScene extends Phaser.Scene {
       if (id === TOP) g.lineBetween(p.x - 8, p.y + 30, p.x + 8, p.y + 30);
     }
     for (const prise of PRISES) {
-      const couleur = TYPES[prise.type].couleur;
       if (this.atteignables.has(prise.id)) {
         g.lineStyle(4, 0xffffff, 0.9);
         g.strokeCircle(prise.x, prise.y, RAYON_PRISE + 8);
       }
-      g.fillStyle(couleur, 1);
-      g.lineStyle(2, 0x000000, 0.5);
-      switch (prise.type) {
-        case 'bac':
-          g.fillCircle(prise.x, prise.y, RAYON_PRISE);
-          g.strokeCircle(prise.x, prise.y, RAYON_PRISE);
-          g.fillStyle(0x000000, 0.35);
-          g.fillEllipse(prise.x, prise.y - 4, 22, 9);
-          break;
-        case 'reglette':
-          g.fillRect(prise.x - 18, prise.y - 5, 36, 10);
-          g.strokeRect(prise.x - 18, prise.y - 5, 36, 10);
-          break;
-        case 'pince':
-          g.fillEllipse(prise.x, prise.y, 16, 36);
-          g.strokeEllipse(prise.x, prise.y, 16, 36);
-          break;
-        case 'plat':
-          g.fillEllipse(prise.x, prise.y, 40, 24);
-          g.strokeEllipse(prise.x, prise.y, 40, 24);
-          break;
-      }
+      dessinerPrise(g, prise);
       if (this.survol === prise) {
         g.lineStyle(2, 0x000000, 0.8);
         g.strokeCircle(prise.x, prise.y, RAYON_PRISE + 3);
