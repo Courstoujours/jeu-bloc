@@ -150,11 +150,11 @@ function minMax(v: number[]): [number, number] {
 
 // Réglages de la jauge de force (en points par seconde, sur 100)
 export const FORCE = {
-  seuilRepos: 0.7, // en dessous de cet effort, on récupère
-  perte: 3, // points perdus par seconde et par unité d'effort au-dessus du seuil
+  seuilRepos: 1.0, // en dessous de cet effort, on récupère
+  perte: 2, // points perdus par seconde et par unité d'effort au-dessus du seuil
   recuperation: 15, // points regagnés par seconde et par unité d'effort sous le seuil
-  perteBascule: 6, // quand on pivote, les bras s'épuisent vite (mais on ne tombe qu'à force nulle)
-  coutMouvement: 2, // un mouvement coûte cet effort × l'effort sur 3 appuis
+  perteBascule: 4, // quand on pivote, les bras s'épuisent vite (mais on ne tombe qu'à force nulle)
+  coutMouvement: 1.5, // un mouvement coûte cet effort × l'effort sur 3 appuis
 };
 
 /** Force perdue pour un mouvement : moins cher si on s'est bien placé sur les 3 autres appuis. */

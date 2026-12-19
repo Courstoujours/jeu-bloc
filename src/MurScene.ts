@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { PRISES, TYPES, DEPART_MAINS, TOP, BLOC_CLASSIQUE, installerBloc, type Prise } from './prises';
-import { nouveauBloc } from './generateur';
+import { nouveauBloc, resoudre, type Coup } from './generateur';
 import {
   MEMBRES,
   NOMS_MEMBRES,
@@ -62,6 +62,7 @@ export class MurScene extends Phaser.Scene {
   private solution = 0;
   private etiquettes: Phaser.GameObjects.Text[] = [];
   private texteBloc!: Phaser.GameObjects.Text;
+  private indice: (Coup & { jusqua: number }) | null = null;
   private selection: Membre | null = null;
   private atteignables = new Set<number>();
   private survol: Prise | null = null;
@@ -117,6 +118,14 @@ export class MurScene extends Phaser.Scene {
         e.stopPropagation();
         this.changerDeBloc();
       });
+    this.add
+      .text(420, 50, '💡 Indice (H)', { fontFamily: 'sans-serif', fontSize: '14px', color: '#ffd166' })
+      .setOrigin(0, 0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
+        e.stopPropagation();
+        this.donnerIndice();
+      });
     this.texteBloc = this.add
       .text(1290, 50, '', { fontFamily: 'sans-serif', fontSize: '14px', color: '#b8b8c0' })
       .setOrigin(1, 0.5);
@@ -168,6 +177,7 @@ export class MurScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-ESC', () => this.choisir(null));
     this.input.keyboard?.on('keydown-R', () => this.recommencer());
     this.input.keyboard?.on('keydown-N', () => this.changerDeBloc());
+    this.input.keyboard?.on('keydown-H', () => this.donnerIndice());
   }
 
   /** Tire un nouveau bloc faisable (ou charge le bloc demandé) et remet le grimpeur au départ. */
@@ -294,13 +304,21 @@ export class MurScene extends Phaser.Scene {
       return;
     }
 
-    // 4. Clic sur le torse : on attrape le bassin pour le déplacer
+    // 4. Clic direct sur une prise, sans membre choisi : le jeu prend le membre le plus logique
+    if (prise) {
+      const membre = this.meilleurMembre(prise);
+      if (membre) this.deplacer(membre, prise);
+      else this.afficherMessage("Aucune main ni aucun pied n'atteint cette prise d'ici.");
+      return;
+    }
+
+    // 5. Clic sur le torse : on attrape le bassin pour le déplacer
     if (distanceSegment({ x, y }, this.posture.bassin, this.posture.epaules) <= RAYON_TORSE) {
       this.glisse = true;
       return;
     }
 
-    // 5. Clic ailleurs : on désélectionne
+    // 6. Clic ailleurs : on désélectionne
     this.choisir(null);
   }
 
@@ -325,6 +343,7 @@ export class MurScene extends Phaser.Scene {
     this.anim.vers = this.positionAffichee(membre, this.appuis(this.placement));
     this.posture = posture;
     this.mouvements++;
+    this.indice = null;
     this.choisir(null);
     this.time.delayedCall(DUREE_MOUVEMENT, () => {
       this.anim = null;
@@ -334,6 +353,37 @@ export class MurScene extends Phaser.Scene {
     });
   }
 
+
+  /**
+   * Membre qui irait le plus naturellement sur cette prise : une main si la prise est
+   * au-dessus du bassin, un pied sinon, et parmi eux celui dont le mouvement coûte le moins.
+   */
+  private meilleurMembre(prise: Prise): Membre | null {
+    const haut = prise.y < this.posture.bassin.y;
+    const candidats = MEMBRES.filter((m) => this.essayer(m, prise));
+    if (candidats.length === 0) return null;
+    const estMain = (m: Membre) => m === 'mainG' || m === 'mainD';
+    const preferes = candidats.filter((m) => estMain(m) === haut);
+    const liste = preferes.length > 0 ? preferes : candidats;
+    return liste.reduce((a, b) =>
+      coutMouvement(this.calculerBilan(a)) <= coutMouvement(this.calculerBilan(b)) ? a : b,
+    );
+  }
+
+  /** Cherche une suite de mouvements depuis la position actuelle et montre le premier. */
+  private donnerIndice(): void {
+    if (this.tombe || this.reussi || this.anim) return;
+    const coups = resoudre(PRISES, this.posture, { ...this.placement }, this.force);
+    if (!coups || coups.length === 0) {
+      this.afficherMessage("Pas d'indice d'ici : recentre ton bassin, ou recommence (R).");
+      return;
+    }
+    this.indice = { ...coups[0], jusqua: this.time.now + 4000 };
+    this.choisir(coups[0].membre);
+    this.afficherMessage(
+      `Indice : ${NOMS_MEMBRES[coups[0].membre].toLowerCase()} sur la prise dorée (encore ${coups.length} mouvement${coups.length > 1 ? 's' : ''} environ).`,
+    );
+  }
 
   private gagner(): void {
     this.reussi = true;
@@ -467,8 +517,8 @@ export class MurScene extends Phaser.Scene {
         ? `${NOMS_MEMBRES[this.selection]} : ${n} prise(s) à portée, ce mouvement coûte ~${cout} % de force.${conseil}`
         : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
     }
-    if (this.mouvements === 0) return 'But : tenir le TOP à deux mains. Clique une main ou un pied, ou glisse le torse.';
-    return 'Clique une main ou un pied pour le déplacer, ou glisse le torse pour te rééquilibrer.';
+    if (this.mouvements === 0) return 'But : tenir le TOP à deux mains. Clique une prise pour y aller (H pour un indice).';
+    return 'Clique une prise pour y aller, ou choisis d\'abord une main ou un pied. H pour un indice.';
   }
 
   private redessinerPrises(): void {
@@ -481,6 +531,13 @@ export class MurScene extends Phaser.Scene {
       g.lineBetween(p.x - 26, p.y + 22, p.x - 10, p.y + 28);
       g.lineBetween(p.x + 26, p.y + 22, p.x + 10, p.y + 28);
       if (id === TOP) g.lineBetween(p.x - 8, p.y + 30, p.x + 8, p.y + 30);
+    }
+    // Indice : anneau doré autour de la prise conseillée
+    if (this.indice && this.time.now < this.indice.jusqua) {
+      const p = PRISES[this.indice.prise];
+      const pulse = 4 * Math.sin(this.time.now / 120);
+      g.lineStyle(5, 0xffd166, 1);
+      g.strokeCircle(p.x, p.y, RAYON_PRISE + 14 + pulse);
     }
     for (const prise of PRISES) {
       if (this.atteignables.has(prise.id)) {

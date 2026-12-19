@@ -18,8 +18,8 @@ export interface Point {
 
 // Mesures en pixels (environ 165 px pour 1 m).
 export const MESURES = {
-  bras: 125, // de l'épaule à la main, bras tendu
-  jambe: 160, // de la hanche au pied, jambe tendue
+  bras: 140, // de l'épaule à la main, bras tendu
+  jambe: 175, // de la hanche au pied, jambe tendue
   torse: 80, // du bassin aux épaules
   epaules: 22, // demi-largeur des épaules
   hanches: 14, // demi-largeur du bassin

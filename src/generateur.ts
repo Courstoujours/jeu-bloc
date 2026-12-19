@@ -15,12 +15,19 @@ export interface Bloc {
   solution: number;
 }
 
+/** Un mouvement : tel membre va sur telle prise. */
+export interface Coup {
+  membre: Membre;
+  prise: number;
+}
+
 export const REGLAGES_GENERATEUR = {
-  prisesIntermediaires: 8,
-  ecartMin: 85, // px entre deux prises
+  prisesIntermediaires: 11,
+  ecartMin: 75, // px entre deux prises
   pauseParMouvement: 8, // s de réflexion supposées entre deux mouvements (joueur qui prend son temps)
   forceFinaleMin: 15, // le bloc doit passer avec au moins cette force au TOP
-  mouvementsMin: 6, // pas de bloc trop court
+  mouvementsMin: 4, // pas de bloc trop court
+  mouvementsMax: 12, // ni trop long
   expansionsMax: 2500, // limite de la recherche, pour rester rapide
   essaisMax: 30,
 };
@@ -98,17 +105,30 @@ interface Noeud {
   posture: Posture;
   force: number;
   mouvements: number;
+  coups: Coup[];
+  priorite: number;
 }
+
+// On explore d'abord les positions qui gardent de la force, en peu de mouvements,
+// avec les mains proches du TOP (recherche guidée, bien plus rapide)
+const priorite = (force: number, mouvements: number, distanceTop: number) =>
+  force - 12 * mouvements - 0.25 * distanceTop;
 
 /**
  * Cherche une façon de grimper le bloc, en essayant d'abord les positions où il reste
  * le plus de force. Renvoie le nombre de mouvements, ou null si le bloc ne passe pas.
  */
-export function resoudre(prises: Prise[], postureDepart: Posture): number | null {
+export function resoudre(
+  prises: Prise[],
+  postureDepart: Posture,
+  depart: Record<Membre, number> = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 },
+  forceDepart = 100,
+): Coup[] | null {
   const R = REGLAGES_GENERATEUR;
   const top = prises.length - 1;
-  const depart = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 };
-  const tas: Noeud[] = [{ pl: depart, posture: postureDepart, force: 100, mouvements: 0 }];
+  const tas: Noeud[] = [
+    { pl: depart, posture: postureDepart, force: forceDepart, mouvements: 0, coups: [], priorite: 0 },
+  ];
   const vus = new Set<string>();
   let expansions = 0;
 
@@ -119,7 +139,7 @@ export function resoudre(prises: Prise[], postureDepart: Posture): number | null
     if (vus.has(k)) continue;
     vus.add(k);
     expansions++;
-    if (n.pl.mainG === top && n.pl.mainD === top) return n.mouvements;
+    if (n.pl.mainG === top && n.pl.mainD === top) return n.coups;
 
     const appuis = appuisDe(prises, n.pl);
     const types = typesDe(prises, n.pl);
@@ -139,11 +159,24 @@ export function resoudre(prises: Prise[], postureDepart: Posture): number | null
         const b = bilan(posture, apres, typesDe(prises, pl));
         const force = Math.min(100, n.force - cout + variationForce(b, R.pauseParMouvement));
         if (force < R.forceFinaleMin) continue;
-        ajouterTas(tas, { pl, posture, force, mouvements: n.mouvements + 1 });
+        const mouvements = n.mouvements + 1;
+        ajouterTas(tas, {
+          pl,
+          posture,
+          force,
+          mouvements,
+          coups: [...n.coups, { membre: m, prise: p.id }],
+          priorite: priorite(force, mouvements, distanceMains(prises, pl, top)),
+        });
       }
     }
   }
   return null;
+}
+
+function distanceMains(prises: Prise[], pl: Record<Membre, number>, top: number): number {
+  const t = prises[top];
+  return (['mainG', 'mainD'] as Membre[]).reduce((s, m) => s + Math.hypot(prises[pl[m]].x - t.x, prises[pl[m]].y - t.y), 0);
 }
 
 /** Tire un bloc à partir d'une graine ; null s'il n'est pas faisable ou trop facile. */
@@ -155,9 +188,10 @@ export function genererBloc(graine: number): Bloc | null {
   const postureDepart = resoudrePosture(appuisDe(prises, depart), { x: centre, y: 720 });
   if (!postureDepart) return null;
   if (bilan(postureDepart, appuisDe(prises, depart), typesDe(prises, depart)).etat !== 'stable') return null;
-  const solution = resoudre(prises, postureDepart);
-  if (solution === null || solution < REGLAGES_GENERATEUR.mouvementsMin) return null;
-  return { graine, prises, postureDepart, solution };
+  const coups = resoudre(prises, postureDepart);
+  if (coups === null) return null;
+  if (coups.length < REGLAGES_GENERATEUR.mouvementsMin || coups.length > REGLAGES_GENERATEUR.mouvementsMax) return null;
+  return { graine, prises, postureDepart, solution: coups.length };
 }
 
 /** Essaie des graines à la suite jusqu'à trouver un bloc faisable. */
@@ -169,13 +203,13 @@ export function nouveauBloc(graine = Math.floor(Math.random() * 1e6)): Bloc | nu
   return null;
 }
 
-// --- Tas binaire (max sur la force) ---
+// --- Tas binaire (max sur la priorité) ---
 function ajouterTas(tas: Noeud[], n: Noeud): void {
   tas.push(n);
   let i = tas.length - 1;
   while (i > 0) {
     const p = (i - 1) >> 1;
-    if (tas[p].force >= tas[i].force) break;
+    if (tas[p].priorite >= tas[i].priorite) break;
     [tas[p], tas[i]] = [tas[i], tas[p]];
     i = p;
   }
@@ -191,8 +225,8 @@ function retirerMax(tas: Noeud[]): Noeud {
       const g = 2 * i + 1;
       const d = g + 1;
       let m = i;
-      if (g < tas.length && tas[g].force > tas[m].force) m = g;
-      if (d < tas.length && tas[d].force > tas[m].force) m = d;
+      if (g < tas.length && tas[g].priorite > tas[m].priorite) m = g;
+      if (d < tas.length && tas[d].priorite > tas[m].priorite) m = d;
       if (m === i) break;
       [tas[m], tas[i]] = [tas[i], tas[m]];
       i = m;
