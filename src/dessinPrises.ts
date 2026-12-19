@@ -49,10 +49,11 @@ function remplir(g: Graphics, pts: Pt[], couleur: number, alpha = 1): void {
 }
 
 function vis(g: Graphics, x: number, y: number): void {
-  g.fillStyle(0xf4f1ea, 1);
-  g.fillCircle(x, y, 3.5);
-  g.lineStyle(1.5, 0x000000, 0.35);
-  g.strokeCircle(x, y, 3.5);
+  // Vis noire dans sa rondelle claire, comme sur les prises de salle
+  g.fillStyle(0xe8e8e8, 1);
+  g.fillCircle(x, y, 4.5);
+  g.fillStyle(0x1a1a1a, 1);
+  g.fillCircle(x, y, 2.8);
 }
 
 export const COULEURS_PRISES = {
