@@ -7,6 +7,7 @@ import {
   NOMS_MEMBRES,
   MAX_PAR_PRISE,
   attache,
+  longueur,
   articulation,
   resoudrePosture,
   postureApresMouvement,
@@ -69,6 +70,8 @@ export class MurScene extends Phaser.Scene {
   private selection: Membre | null = null;
   private atteignables = new Set<number>();
   private survol: Prise | null = null;
+  private souris: Point = { x: 0, y: 0 }; // pointeur, en coordonnées du mur
+  private positionLibre: Point | null = null; // où est dessiné le membre décroché
   private glisse = false; // le joueur déplace le bassin
   private force = 100;
   private tombe = false;
@@ -114,6 +117,7 @@ export class MurScene extends Phaser.Scene {
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.clic(p.worldX, p.worldY));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
       const e = p.event as MouseEvent;
+      this.souris = { x: p.worldX, y: p.worldY };
       this.survoler(p.worldX, p.worldY, e.clientX, e.clientY);
     });
     this.input.on('gameout', () => ui.bulle(null));
@@ -153,7 +157,8 @@ export class MurScene extends Phaser.Scene {
   }
 
   update(_temps: number, delta: number): void {
-    this.bilanActuel = this.calculerBilan();
+    // Un membre décroché ne porte plus rien : on fatigue sur les 3 autres appuis
+    this.bilanActuel = this.calculerBilan(this.selection ?? undefined);
     // Avant le premier mouvement, on est encore au sol : ni chrono ni fatigue
     if (!this.tombe && !this.reussi && this.mouvements > 0) {
       const dt = delta / 1000;
@@ -198,6 +203,7 @@ export class MurScene extends Phaser.Scene {
 
   private choisir(membre: Membre | null): void {
     this.selection = membre;
+    this.positionLibre = null;
     this.atteignables.clear();
     if (membre) {
       for (const prise of PRISES) {
@@ -277,7 +283,11 @@ export class MurScene extends Phaser.Scene {
     this.force -= coutMouvement(sur3);
     this.anim = {
       membre,
-      de: this.positionAffichee(membre, this.appuis(this.placement)),
+      // Le membre part d'où il est : sous la souris s'il était décroché
+      de:
+        this.selection === membre && this.positionLibre
+          ? this.positionLibre
+          : this.positionAffichee(membre, this.appuis(this.placement)),
       vers: { x: 0, y: 0 },
       postureDe: this.posture,
       postureVers: posture,
@@ -442,6 +452,7 @@ export class MurScene extends Phaser.Scene {
     if (this.glisse) return 'Déplace le bassin pour mettre ton poids au-dessus des pieds.';
     if (this.selection) {
       const n = this.atteignables.size;
+      const main = this.selection === 'mainG' || this.selection === 'mainD';
       const sur3 = this.calculerBilan(this.selection);
       const cout = Math.round(coutMouvement(sur3));
       const conseil =
@@ -451,7 +462,7 @@ export class MurScene extends Phaser.Scene {
             ? ' Place ton bassin au-dessus des pieds pour payer moins.'
             : '';
       return n > 0
-        ? `${NOMS_MEMBRES[this.selection]} : ${n} prise(s) à portée, ce mouvement coûte ~${cout} % de force.${conseil}`
+        ? `${NOMS_MEMBRES[this.selection]} ${main ? 'décrochée : amène-la' : 'décroché : amène-le'} sur une prise entourée de blanc et clique (~${cout} % de force).${conseil}`
         : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
     }
     if (this.mouvements === 0) return 'But : tenir le TOP à deux mains. Clique une prise pour y aller (H pour un indice).';
@@ -497,6 +508,18 @@ export class MurScene extends Phaser.Scene {
     for (const m of MEMBRES) extremites[m] = this.positionAffichee(m, appuis);
     let posture = this.posture;
 
+    // Membre décroché : il suit la souris, sans dépasser son allonge
+    if (this.selection && !this.anim && !this.tombe && !this.reussi) {
+      const m = this.selection;
+      const a = attache(m, posture);
+      const dx = this.souris.x - a.x;
+      const dy = this.souris.y - a.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const k = Math.min(1, longueur(m) / d);
+      extremites[m] = { x: a.x + dx * k, y: a.y + dy * k };
+      this.positionLibre = extremites[m];
+    }
+
     // Mouvement en cours : le corps se décale d'abord, puis le membre part en arc vers la prise
     if (this.anim) {
       const t = Math.min((this.time.now - this.anim.debut) / DUREE_MOUVEMENT, 1);
@@ -539,12 +562,14 @@ export class MurScene extends Phaser.Scene {
       const estMain = m === 'mainG' || m === 'mainD';
       const c = (charges[m] ?? 0) * (estMain ? 1 : 0.5);
       const couleurEffort = c < 0.3 ? 0x4cd964 : c < 0.6 ? 0xffa630 : 0xff4d4d;
-      g.lineStyle(choisi ? 4 : 3, couleurEffort, this.tombe ? 0.4 : 0.95);
-      g.strokeCircle(p.x, p.y, choisi ? 15 : 12);
       if (choisi) {
-        g.lineStyle(2, 0xffffff, 1);
-        g.strokeCircle(p.x, p.y, 18);
+        // Membre décroché, qui suit la souris : anneau blanc, il ne porte plus rien
+        g.lineStyle(3, 0xffffff, 1);
+        g.strokeCircle(p.x, p.y, 15);
+        continue;
       }
+      g.lineStyle(3, couleurEffort, this.tombe ? 0.4 : 0.95);
+      g.strokeCircle(p.x, p.y, 12);
     }
   }
 
