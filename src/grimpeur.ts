@@ -1,0 +1,119 @@
+// Le grimpeur : 4 membres posés sur des prises, et un corps (bassin + épaules)
+// placé pour que chaque membre atteigne sa prise. Pas de Phaser ici : que du calcul.
+
+export type Membre = 'mainG' | 'mainD' | 'piedG' | 'piedD';
+export const MEMBRES: Membre[] = ['mainG', 'mainD', 'piedG', 'piedD'];
+
+export const NOMS_MEMBRES: Record<Membre, string> = {
+  mainG: 'Main gauche',
+  mainD: 'Main droite',
+  piedG: 'Pied gauche',
+  piedD: 'Pied droit',
+};
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+// Mesures en pixels (environ 165 px pour 1 m).
+export const MESURES = {
+  bras: 125, // de l'épaule à la main, bras tendu
+  jambe: 160, // de la hanche au pied, jambe tendue
+  torse: 80, // du bassin aux épaules
+  epaules: 22, // demi-largeur des épaules
+  hanches: 14, // demi-largeur du bassin
+};
+
+export const MAX_PAR_PRISE = 2; // deux membres peuvent partager une prise
+
+export type Appuis = Record<Membre, Point>;
+
+export interface Posture {
+  bassin: Point;
+  epaules: Point;
+}
+
+const estMain = (m: Membre) => m === 'mainG' || m === 'mainD';
+const cote = (m: Membre) => (m === 'mainG' || m === 'piedG' ? -1 : 1);
+
+function moyenne(a: Point, b: Point): Point {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+/** Épaules : au-dessus du bassin, penchées vers les mains. */
+function calculerEpaules(bassin: Point, appuis: Appuis): Point {
+  const mains = moyenne(appuis.mainG, appuis.mainD);
+  let dx = (mains.x - bassin.x) * 0.5;
+  let dy = -1 * MESURES.torse; // plutôt vertical
+  const n = Math.hypot(dx, dy);
+  dx = (dx / n) * MESURES.torse;
+  dy = (dy / n) * MESURES.torse;
+  return { x: bassin.x + dx, y: bassin.y + dy };
+}
+
+/** Point du corps où le membre est attaché (épaule ou hanche). */
+export function attache(m: Membre, posture: Posture): Point {
+  if (estMain(m)) return { x: posture.epaules.x + cote(m) * MESURES.epaules, y: posture.epaules.y };
+  return { x: posture.bassin.x + cote(m) * MESURES.hanches, y: posture.bassin.y };
+}
+
+export function longueur(m: Membre): number {
+  return estMain(m) ? MESURES.bras : MESURES.jambe;
+}
+
+/**
+ * Place le corps pour que chaque membre atteigne sa prise.
+ * On part de la position précédente, on laisse le corps « tomber » un peu
+ * (gravité), puis on le rapproche des prises trop loin jusqu'à ce que tout tienne.
+ * Renvoie null si aucune position ne permet d'atteindre toutes les prises.
+ */
+export function resoudrePosture(appuis: Appuis, depart: Point): Posture | null {
+  const bassin = { x: depart.x, y: depart.y + 15 };
+  for (let i = 0; i < 200; i++) {
+    let corrX = 0;
+    let corrY = 0;
+    const posture = { bassin, epaules: calculerEpaules(bassin, appuis) };
+    for (const m of MEMBRES) {
+      const a = attache(m, posture);
+      const p = appuis[m];
+      const d = Math.hypot(p.x - a.x, p.y - a.y);
+      const exces = d - longueur(m);
+      if (exces > 0) {
+        corrX += ((p.x - a.x) / d) * exces;
+        corrY += ((p.y - a.y) / d) * exces;
+      }
+    }
+    if (Math.abs(corrX) < 0.01 && Math.abs(corrY) < 0.01) break;
+    bassin.x += corrX * 0.5;
+    bassin.y += corrY * 0.5;
+  }
+  const posture = { bassin, epaules: calculerEpaules(bassin, appuis) };
+  for (const m of MEMBRES) {
+    const a = attache(m, posture);
+    if (Math.hypot(appuis[m].x - a.x, appuis[m].y - a.y) > longueur(m) + 1) return null;
+  }
+  return posture;
+}
+
+/**
+ * Position du coude ou du genou, pour un membre en deux segments égaux.
+ * Les coudes et les genoux plient vers l'extérieur du corps.
+ */
+export function articulation(m: Membre, depart: Point, fin: Point): Point {
+  const seg = longueur(m) / 2;
+  const dx = fin.x - depart.x;
+  const dy = fin.y - depart.y;
+  const d = Math.min(Math.hypot(dx, dy), seg * 2);
+  const milieu = moyenne(depart, fin);
+  const h = Math.sqrt(Math.max(seg * seg - (d / 2) * (d / 2), 0));
+  const n = Math.hypot(dx, dy) || 1;
+  // Perpendiculaire au segment, orientée vers l'extérieur
+  let px = -dy / n;
+  let py = dx / n;
+  if (Math.sign(px) !== cote(m) && px !== 0) {
+    px = -px;
+    py = -py;
+  }
+  return { x: milieu.x + px * h, y: milieu.y + py * h };
+}
