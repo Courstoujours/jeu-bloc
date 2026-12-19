@@ -28,6 +28,9 @@ export const MESURES = {
 /** Un membre ne peut pas se replier plus que cette fraction de sa longueur. */
 export const REPLI_MIN = 0.35;
 
+/** Un pied ne peut pas monter plus haut que la hanche plus cette marge (en px). */
+export const PIED_AU_DESSUS_HANCHE = 10;
+
 export const MAX_PAR_PRISE = 2; // deux membres peuvent partager une prise
 
 export type Appuis = Record<Membre, Point>;
@@ -90,6 +93,11 @@ export function resoudrePosture(appuis: Appuis, depart: Point, affaissement = 15
         corrY += ((p.y - a.y) / d) * exces;
       }
     }
+    // Un pied plus haut que la hanche : il faut monter le bassin
+    for (const m of ['piedG', 'piedD'] as const) {
+      const depasse = bassin.y - (appuis[m].y + PIED_AU_DESSUS_HANCHE);
+      if (depasse > 0) corrY = Math.min(corrY, -depasse);
+    }
     if (Math.abs(corrX) < 0.01 && Math.abs(corrY) < 0.01) break;
     bassin.x += corrX * 0.5;
     bassin.y += corrY * 0.5;
@@ -99,6 +107,7 @@ export function resoudrePosture(appuis: Appuis, depart: Point, affaissement = 15
     const a = attache(m, posture);
     const d = Math.hypot(appuis[m].x - a.x, appuis[m].y - a.y);
     if (d > longueur(m) + 1 || d < longueur(m) * REPLI_MIN - 1) return null;
+    if (!estMain(m) && bassin.y > appuis[m].y + PIED_AU_DESSUS_HANCHE + 1) return null;
   }
   return posture;
 }

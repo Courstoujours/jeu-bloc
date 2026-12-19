@@ -22,6 +22,10 @@ export interface Prise {
   y: number;
 }
 
+/** Prises de départ des mains (marquées « D ») et prise finale à tenir à deux mains. */
+export const DEPART_MAINS = [0, 1];
+export const TOP = 11;
+
 // Les prises sont vissées sur les trous du mur : x = 125 + 50·i, y = 85 + 50·j.
 export const PRISES: Prise[] = [
   // Départ

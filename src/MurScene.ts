@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { PRISES, TYPES, type Prise, type TypePrise } from './prises';
+import { PRISES, TYPES, DEPART_MAINS, TOP, type Prise, type TypePrise } from './prises';
 import {
   MEMBRES,
   NOMS_MEMBRES,
@@ -25,11 +25,18 @@ const DEPART: Record<Membre, number> = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 
 // Réglages de la jauge de force (en points par seconde, sur 100)
 const FORCE = {
   seuilRepos: 0.7, // en dessous de cet effort, on récupère
-  perte: 12, // points perdus par seconde et par unité d'effort au-dessus du seuil
+  perte: 9, // points perdus par seconde et par unité d'effort au-dessus du seuil
   recuperation: 10, // points regagnés par seconde et par unité d'effort sous le seuil
   perteBascule: 45, // quand on pivote, on lâche en 2 secondes environ
   coutMouvement: 6, // un mouvement coûte cet effort × l'effort sur 3 appuis
 };
+
+const CLE_RECORD = 'jeu-bloc:record';
+
+interface Record_ {
+  mouvements: number;
+  temps: number; // en secondes
+}
 
 const COULEURS_ETAT: Record<Etat, number> = { stable: 0x4cd964, limite: 0xffa630, bascule: 0xff4d4d };
 const TEXTES_ETAT: Record<Etat, string> = {
@@ -48,6 +55,10 @@ export class MurScene extends Phaser.Scene {
   private glisse = false; // le joueur déplace le bassin
   private force = 100;
   private tombe = false;
+  private reussi = false;
+  private mouvements = 0;
+  private chrono = 0; // secondes depuis le début de l'essai
+  private record: Record_ | null = null;
   private bilanActuel!: Bilan;
   private messageTemporaire: { texte: string; jusqua: number } | null = null;
 
@@ -58,6 +69,8 @@ export class MurScene extends Phaser.Scene {
   private texteSurvol!: Phaser.GameObjects.Text;
   private texteEquilibre!: Phaser.GameObjects.Text;
   private texteChute!: Phaser.GameObjects.Text;
+  private texteScore!: Phaser.GameObjects.Text;
+  private texteRecord!: Phaser.GameObjects.Text;
 
   constructor() {
     super('mur');
@@ -67,12 +80,27 @@ export class MurScene extends Phaser.Scene {
     this.dessinerMur();
     this.dessinerSol();
 
-    this.add
-      .text(700, 30, 'Jeu de bloc : prototype', { fontFamily: 'sans-serif', fontSize: '24px', color: '#f2f2f2' })
+    this.texteScore = this.add
+      .text(720, 22, '', { fontFamily: 'sans-serif', fontSize: '18px', color: '#f2f2f2' })
       .setOrigin(0.5);
+    this.texteRecord = this.add
+      .text(720, 46, '', { fontFamily: 'sans-serif', fontSize: '14px', color: '#b8b8c0' })
+      .setOrigin(0.5);
+    this.add
+      .text(420, 30, '↺ Recommencer (R)', { fontFamily: 'sans-serif', fontSize: '16px', color: '#9fd3ff' })
+      .setOrigin(0, 0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
+        e.stopPropagation();
+        this.recommencer();
+      });
+    this.record = lireRecord();
     this.add.text(110, 20, 'Force', { fontFamily: 'sans-serif', fontSize: '16px', color: '#f2f2f2' });
 
     this.gPrises = this.add.graphics();
+    const style = { fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', fontStyle: 'bold' };
+    for (const id of DEPART_MAINS) this.add.text(PRISES[id].x, PRISES[id].y - 34, 'D', style).setOrigin(0.5);
+    this.add.text(PRISES[TOP].x, PRISES[TOP].y - 36, 'TOP', style).setOrigin(0.5);
     this.gGrimpeur = this.add.graphics();
     this.gInterface = this.add.graphics();
 
@@ -116,12 +144,14 @@ export class MurScene extends Phaser.Scene {
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.survoler(p.worldX, p.worldY));
     this.input.on('pointerup', () => this.lacher());
     this.input.keyboard?.on('keydown-ESC', () => this.choisir(null));
+    this.input.keyboard?.on('keydown-R', () => this.recommencer());
   }
 
   update(_temps: number, delta: number): void {
-    if (!this.tombe) {
+    if (!this.tombe && !this.reussi) {
       const b = (this.bilanActuel = this.calculerBilan());
       const dt = delta / 1000;
+      this.chrono += dt;
       if (b.etat === 'bascule') {
         this.force -= FORCE.perteBascule * dt;
       } else if (b.effort > FORCE.seuilRepos) {
@@ -177,12 +207,19 @@ export class MurScene extends Phaser.Scene {
   }
 
   private clic(x: number, y: number): void {
-    if (this.tombe) {
+    if (this.tombe || this.reussi) {
       this.recommencer();
       return;
     }
 
-    // 1. Clic sur une main ou un pied : on le sélectionne
+    // 1. Un membre est choisi et on clique une prise à portée, même déjà occupée : on y va
+    const prise = this.priseSous(x, y);
+    if (this.selection && prise && this.atteignables.has(prise.id)) {
+      this.deplacer(this.selection, prise);
+      return;
+    }
+
+    // 2. Clic sur une main ou un pied : on le sélectionne
     const appuis = this.appuis(this.placement);
     let plusProche: Membre | null = null;
     let dMin = RAYON_EXTREMITE;
@@ -199,20 +236,19 @@ export class MurScene extends Phaser.Scene {
       return;
     }
 
-    // 2. Clic sur une prise avec un membre sélectionné : on le déplace
-    const prise = this.priseSous(x, y);
+    // 3. Clic sur une prise hors de portée : on le dit
     if (this.selection && prise) {
       this.deplacer(this.selection, prise);
       return;
     }
 
-    // 3. Clic sur le torse : on attrape le bassin pour le déplacer
+    // 4. Clic sur le torse : on attrape le bassin pour le déplacer
     if (distanceSegment({ x, y }, this.posture.bassin, this.posture.epaules) <= RAYON_TORSE) {
       this.glisse = true;
       return;
     }
 
-    // 4. Clic ailleurs : on désélectionne
+    // 5. Clic ailleurs : on désélectionne
     this.choisir(null);
   }
 
@@ -231,8 +267,35 @@ export class MurScene extends Phaser.Scene {
     this.force -= FORCE.coutMouvement * sur3.effort;
     this.placement[membre] = prise.id;
     this.posture = posture;
+    this.mouvements++;
     this.choisir(null);
     if (this.force <= 0) this.chuter();
+    else if (this.placement.mainG === TOP && this.placement.mainD === TOP) this.gagner();
+  }
+
+  private gagner(): void {
+    this.reussi = true;
+    this.glisse = false;
+    const score = { mouvements: this.mouvements, temps: Math.round(this.chrono) };
+    const nouveau =
+      !this.record ||
+      score.mouvements < this.record.mouvements ||
+      (score.mouvements === this.record.mouvements && score.temps < this.record.temps);
+    if (nouveau) {
+      this.record = score;
+      try {
+        localStorage.setItem(CLE_RECORD, JSON.stringify(score));
+      } catch {
+        // stockage indisponible (navigation privée) : tant pis pour le record
+      }
+    }
+    this.texteChute
+      .setText(
+        `Bloc réussi !\n${score.mouvements} mouvements en ${formaterTemps(score.temps)}` +
+          (nouveau ? '\nNouveau record !' : '') +
+          '\n\nClique pour recommencer',
+      )
+      .setVisible(true);
   }
 
   private survoler(x: number, y: number): void {
@@ -275,12 +338,17 @@ export class MurScene extends Phaser.Scene {
     this.glisse = false;
     this.force = Math.max(this.force, 0);
     this.choisir(null);
-    this.texteChute.setVisible(true);
+    this.texteChute.setText('Chute !\nClique pour recommencer').setVisible(true);
     this.cameras.main.shake(250, 0.008);
   }
 
   private recommencer(): void {
     this.tombe = false;
+    this.reussi = false;
+    this.glisse = false;
+    this.mouvements = 0;
+    this.chrono = 0;
+    this.choisir(null);
     this.force = 100;
     this.placement = { ...DEPART };
     this.posture = this.postureDepart;
@@ -301,10 +369,10 @@ export class MurScene extends Phaser.Scene {
   /** Si deux membres sont sur la même prise, on les écarte un peu à l'écran. */
   private positionAffichee(m: Membre, appuis: Appuis): { x: number; y: number } {
     const p = appuis[m];
-    const partage = MEMBRES.some((autre) => autre !== m && this.placement[autre] === this.placement[m]);
-    if (!partage) return p;
-    const gauche = m === 'mainG' || m === 'piedG';
-    return { x: p.x + (gauche ? -9 : 9), y: p.y };
+    const occupants = MEMBRES.filter((autre) => this.placement[autre] === this.placement[m]);
+    if (occupants.length < 2) return p;
+    // Le premier à gauche, le second à droite (ordre fixe : mains puis pieds, gauche puis droite)
+    return { x: p.x + (occupants.indexOf(m) === 0 ? -9 : 9), y: p.y };
   }
 
   // ---------- Dessin ----------
@@ -318,6 +386,7 @@ export class MurScene extends Phaser.Scene {
 
   private statut(): string {
     if (this.tombe) return 'Tu es tombé. Clique pour recommencer.';
+    if (this.reussi) return 'Bravo ! Clique pour retenter avec moins de mouvements.';
     if (this.messageTemporaire && this.time.now < this.messageTemporaire.jusqua) return this.messageTemporaire.texte;
     if (this.glisse) return 'Déplace le bassin pour mettre ton poids au-dessus des pieds.';
     if (this.selection) {
@@ -329,12 +398,21 @@ export class MurScene extends Phaser.Scene {
         ? `${NOMS_MEMBRES[this.selection]} : clique une prise entourée de blanc (${n} à portée).`
         : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
     }
+    if (this.mouvements === 0) return 'But : tenir le TOP à deux mains. Clique une main ou un pied, ou glisse le torse.';
     return 'Clique une main (rose) ou un pied (bleu) pour le déplacer, ou glisse le torse pour te rééquilibrer.';
   }
 
   private redessinerPrises(): void {
     const g = this.gPrises;
     g.clear();
+    // Scotch sous les prises de départ et le TOP, comme en salle
+    for (const id of [...DEPART_MAINS, TOP]) {
+      const p = PRISES[id];
+      g.lineStyle(4, 0xffffff, 0.95);
+      g.lineBetween(p.x - 26, p.y + 22, p.x - 10, p.y + 28);
+      g.lineBetween(p.x + 26, p.y + 22, p.x + 10, p.y + 28);
+      if (id === TOP) g.lineBetween(p.x - 8, p.y + 30, p.x + 8, p.y + 30);
+    }
     for (const prise of PRISES) {
       const couleur = TYPES[prise.type].couleur;
       if (this.atteignables.has(prise.id)) {
@@ -449,7 +527,11 @@ export class MurScene extends Phaser.Scene {
     g.fillStyle(f > 0.5 ? 0x4cd964 : f > 0.25 ? 0xffa630 : 0xff4d4d, 1);
     g.fillRect(162, 22, 236 * f, 16);
 
-    this.texteEquilibre.setText(this.tombe ? '' : TEXTES_ETAT[b.etat]);
+    this.texteScore.setText(`Mouvements : ${this.mouvements}   ·   Temps : ${formaterTemps(this.chrono)}`);
+    this.texteRecord.setText(
+      this.record ? `Record : ${this.record.mouvements} mouvements en ${formaterTemps(this.record.temps)}` : 'Pas encore de record',
+    );
+    this.texteEquilibre.setText(this.tombe || this.reussi ? '' : TEXTES_ETAT[b.etat]);
     this.texteEquilibre.setColor('#' + couleurEtat.toString(16).padStart(6, '0'));
   }
 
@@ -487,6 +569,20 @@ export class MurScene extends Phaser.Scene {
     const g = this.add.graphics();
     g.fillStyle(0x2f5d8a, 1);
     g.fillRoundedRect(MUR.x - 40, MUR.y + MUR.hauteur, MUR.largeur + 80, 60, 10);
+  }
+}
+
+function formaterTemps(secondes: number): string {
+  const s = Math.floor(secondes);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function lireRecord(): Record_ | null {
+  try {
+    const brut = localStorage.getItem(CLE_RECORD);
+    return brut ? (JSON.parse(brut) as Record_) : null;
+  } catch {
+    return null;
   }
 }
 
