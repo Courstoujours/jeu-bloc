@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { PRISES, TYPES, DEPART_MAINS, TOP, BLOC_CLASSIQUE, installerBloc, type Prise } from './prises';
 import { nouveauBloc, resoudre, type Coup } from './generateur';
+import { ui } from './ui';
 import {
   MEMBRES,
   NOMS_MEMBRES,
@@ -18,8 +19,10 @@ import { bilan, coutMouvement, variationForce, type Bilan, type Etat } from './e
 import { dessinerPrise } from './dessinPrises';
 import { dessinerGrimpeur } from './dessinGrimpeur';
 
-// Dimensions du mur, en pixels du jeu (le canevas fait 1400 x 1000).
+// Dimensions du mur, en pixels du jeu.
 const MUR = { x: 100, y: 60, largeur: 1200, hauteur: 860 };
+/** Zone affichée par le canevas : le mur, son cadre et le tapis. */
+export const CADRE = { x: 55, y: 55, largeur: 1290, hauteur: 930 };
 const PAS_GRILLE = 50; // trous de vis tous les 50 px, comme sur un vrai pan
 const RAYON_PRISE = 18;
 const RAYON_EXTREMITE = 16; // zone cliquable d'une main ou d'un pied
@@ -61,8 +64,8 @@ export class MurScene extends Phaser.Scene {
   private graine = 0; // numéro du bloc en cours (0 = bloc classique)
   private solution = 0;
   private etiquettes: Phaser.GameObjects.Text[] = [];
-  private texteBloc!: Phaser.GameObjects.Text;
   private indice: (Coup & { jusqua: number }) | null = null;
+  private infoBulle: Parameters<typeof ui.bulle>[0] = null;
   private selection: Membre | null = null;
   private atteignables = new Set<number>();
   private survol: Prise | null = null;
@@ -81,12 +84,6 @@ export class MurScene extends Phaser.Scene {
   private gPrises!: Phaser.GameObjects.Graphics;
   private gGrimpeur!: Phaser.GameObjects.Graphics;
   private gInterface!: Phaser.GameObjects.Graphics;
-  private texteStatut!: Phaser.GameObjects.Text;
-  private texteSurvol!: Phaser.GameObjects.Text;
-  private texteEquilibre!: Phaser.GameObjects.Text;
-  private texteChute!: Phaser.GameObjects.Text;
-  private texteScore!: Phaser.GameObjects.Text;
-  private texteRecord!: Phaser.GameObjects.Text;
 
   constructor() {
     super('mur');
@@ -96,40 +93,13 @@ export class MurScene extends Phaser.Scene {
     this.dessinerMur();
     this.dessinerSol();
 
-    this.texteScore = this.add
-      .text(720, 22, '', { fontFamily: 'sans-serif', fontSize: '18px', color: '#f2f2f2' })
-      .setOrigin(0.5);
-    this.texteRecord = this.add
-      .text(720, 46, '', { fontFamily: 'sans-serif', fontSize: '14px', color: '#b8b8c0' })
-      .setOrigin(0.5);
-    this.add
-      .text(420, 30, '↺ Recommencer (R)', { fontFamily: 'sans-serif', fontSize: '16px', color: '#9fd3ff' })
-      .setOrigin(0, 0.5)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
-        e.stopPropagation();
-        this.recommencer();
-      });
-    this.add
-      .text(110, 50, '✦ Nouveau bloc (N)', { fontFamily: 'sans-serif', fontSize: '14px', color: '#9fd3ff' })
-      .setOrigin(0, 0.5)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
-        e.stopPropagation();
-        this.changerDeBloc();
-      });
-    this.add
-      .text(420, 50, '💡 Indice (H)', { fontFamily: 'sans-serif', fontSize: '14px', color: '#ffd166' })
-      .setOrigin(0, 0.5)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
-        e.stopPropagation();
-        this.donnerIndice();
-      });
-    this.texteBloc = this.add
-      .text(1290, 50, '', { fontFamily: 'sans-serif', fontSize: '14px', color: '#b8b8c0' })
-      .setOrigin(1, 0.5);
-    this.add.text(110, 20, 'Force', { fontFamily: 'sans-serif', fontSize: '16px', color: '#f2f2f2' });
+    ui.brancher({
+      indice: () => this.donnerIndice(),
+      rejouer: () => this.recommencer(),
+      nouveau: () => this.changerDeBloc(),
+    });
+    // La caméra cadre le mur et le tapis (le canevas ne contient pas l'interface)
+    this.cameras.main.setScroll(CADRE.x, CADRE.y);
 
     this.gPrises = this.add.graphics();
     const style = { fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', fontStyle: 'bold' };
@@ -137,42 +107,16 @@ export class MurScene extends Phaser.Scene {
     this.gGrimpeur = this.add.graphics();
     this.gInterface = this.add.graphics();
 
-    this.texteEquilibre = this.add
-      .text(1290, 30, '', { fontFamily: 'sans-serif', fontSize: '18px', color: '#ffffff' })
-      .setOrigin(1, 0.5);
-    this.texteStatut = this.add
-      .text(700, 950, '', { fontFamily: 'sans-serif', fontSize: '20px', color: '#ffffff' })
-      .setOrigin(0.5);
-    this.texteSurvol = this.add
-      .text(0, 0, '', {
-        fontFamily: 'sans-serif',
-        fontSize: '16px',
-        color: '#ffffff',
-        backgroundColor: '#000000cc',
-        padding: { x: 8, y: 6 },
-        wordWrap: { width: 280 },
-      })
-      .setDepth(10)
-      .setVisible(false);
-    this.texteChute = this.add
-      .text(700, 480, 'Chute !\nClique pour recommencer', {
-        fontFamily: 'sans-serif',
-        fontSize: '48px',
-        color: '#ffffff',
-        align: 'center',
-        backgroundColor: '#000000aa',
-        padding: { x: 30, y: 20 },
-      })
-      .setOrigin(0.5)
-      .setDepth(20)
-      .setVisible(false);
-
     // Un bloc précis peut être demandé dans l'adresse : ?bloc=1234 (0 = le bloc classique)
     const demande = new URLSearchParams(window.location.search).get('bloc');
     this.changerDeBloc(demande !== null && /^\d+$/.test(demande) ? Number(demande) : undefined);
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.clic(p.worldX, p.worldY));
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.survoler(p.worldX, p.worldY));
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      const e = p.event as MouseEvent;
+      this.survoler(p.worldX, p.worldY, e.clientX, e.clientY);
+    });
+    this.input.on('gameout', () => ui.bulle(null));
     this.input.on('pointerup', () => this.lacher());
     this.input.keyboard?.on('keydown-ESC', () => this.choisir(null));
     this.input.keyboard?.on('keydown-R', () => this.recommencer());
@@ -199,7 +143,7 @@ export class MurScene extends Phaser.Scene {
     this.etiquettes[0].setPosition(d1.x, d1.y - 34);
     this.etiquettes[1].setPosition(d2.x, d2.y - 34);
     this.etiquettes[2].setPosition(PRISES[TOP].x, PRISES[TOP].y - 36);
-    this.texteBloc.setText(`Bloc n° ${this.graine} · une solution en ${this.solution} mouvements`);
+    ui.bloc(`Bloc n° ${this.graine} · une solution en ${this.solution} mouvements`);
     this.record = lireRecord(this.graine);
     // L'adresse garde le numéro du bloc, pour le rejouer ou le partager
     const url = new URL(window.location.href);
@@ -401,16 +345,13 @@ export class MurScene extends Phaser.Scene {
         // stockage indisponible (navigation privée) : tant pis pour le record
       }
     }
-    this.texteChute
-      .setText(
-        `Bloc réussi !\n${score.mouvements} mouvements en ${formaterTemps(score.temps)}` +
-          (nouveau ? '\nNouveau record !' : '') +
-          '\n\nClique pour un nouveau bloc (R pour rejouer celui-ci)',
-      )
-      .setVisible(true);
+    ui.fenetre({
+      titre: 'Bloc réussi !',
+      texte: `${score.mouvements} mouvements en ${formaterTemps(score.temps)}` + (nouveau ? '\nNouveau record !' : ''),
+    });
   }
 
-  private survoler(x: number, y: number): void {
+  private survoler(x: number, y: number, pageX: number, pageY: number): void {
     if (this.glisse && !this.tombe) {
       const posture = resoudrePosture(this.appuis(this.placement), { x, y }, 0);
       if (posture) this.posture = posture;
@@ -421,21 +362,17 @@ export class MurScene extends Phaser.Scene {
       this.survol = prise;
       if (prise) {
         const info = TYPES[prise.type];
-        this.texteSurvol
-          .setText(
-            `${info.nom}${prise.taille > 1.1 ? ' (grosse)' : prise.taille < 0.9 ? ' (petite)' : ''}\n${info.description}\n` +
-              `Main : ${etoiles(prise.main)}  ${Math.round(prise.main * 100)} %\nPied : ${etoiles(prise.pied)}  ${Math.round(prise.pied * 100)} %`,
-          )
-          .setVisible(true);
+        this.infoBulle = {
+          titre: `${info.nom}${prise.taille > 1.1 ? ' (grosse)' : prise.taille < 0.9 ? ' (petite)' : ''}`,
+          description: info.description,
+          main: [etoiles(prise.main), Math.round(prise.main * 100)],
+          pied: [etoiles(prise.pied), Math.round(prise.pied * 100)],
+        };
       } else {
-        this.texteSurvol.setVisible(false);
+        this.infoBulle = null;
       }
     }
-    if (prise) {
-      const largeur = this.texteSurvol.width;
-      const bx = x + 20 + largeur > 1390 ? x - 20 - largeur : x + 20;
-      this.texteSurvol.setPosition(bx, y + 20);
-    }
+    ui.bulle(this.infoBulle, pageX, pageY);
   }
 
   private lacher(): void {
@@ -451,7 +388,7 @@ export class MurScene extends Phaser.Scene {
     this.debutChute = this.time.now;
     this.force = Math.max(this.force, 0);
     this.choisir(null);
-    this.texteChute.setText('Plus de force, chute !\nClique pour retenter ce bloc\n(N pour en changer)').setVisible(true);
+    ui.fenetre({ titre: 'Chute !', texte: 'Plus de force dans les bras.\nRetente ce bloc ou passe au suivant.' });
     this.cameras.main.shake(250, 0.008);
   }
 
@@ -466,7 +403,7 @@ export class MurScene extends Phaser.Scene {
     this.force = 100;
     this.placement = { ...DEPART };
     this.posture = this.postureDepart;
-    this.texteChute.setVisible(false);
+    ui.fenetre(null);
   }
 
   private afficherMessage(texte: string): void {
@@ -495,12 +432,12 @@ export class MurScene extends Phaser.Scene {
     this.redessinerPrises();
     this.redessinerGrimpeur();
     this.redessinerInterface();
-    this.texteStatut.setText(this.statut());
+    ui.statut(this.statut());
   }
 
   private statut(): string {
-    if (this.tombe) return 'Tu es tombé. Clique pour retenter, ou N pour un nouveau bloc.';
-    if (this.reussi) return 'Bravo ! Clique pour un nouveau bloc, ou R pour le refaire en moins de mouvements.';
+    if (this.tombe) return 'Tu es tombé. R pour retenter ce bloc, N pour un nouveau.';
+    if (this.reussi) return 'Bravo ! N pour un nouveau bloc, ou R pour le refaire en moins de mouvements.';
     if (this.messageTemporaire && this.time.now < this.messageTemporaire.jusqua) return this.messageTemporaire.texte;
     if (this.glisse) return 'Déplace le bassin pour mettre ton poids au-dessus des pieds.';
     if (this.selection) {
@@ -637,19 +574,15 @@ export class MurScene extends Phaser.Scene {
     g.slice(b.centre.x, b.centre.y, 7, 0, Math.PI / 2, false).fillPath();
     g.slice(b.centre.x, b.centre.y, 7, Math.PI, Math.PI * 1.5, false).fillPath();
 
-    // Jauge de force
-    const f = Math.max(this.force, 0) / 100;
-    g.fillStyle(0x000000, 0.6);
-    g.fillRect(160, 20, 240, 20);
-    g.fillStyle(f > 0.5 ? 0x4cd964 : f > 0.25 ? 0xffa630 : 0xff4d4d, 1);
-    g.fillRect(162, 22, 236 * f, 16);
-
-    this.texteScore.setText(`Mouvements : ${this.mouvements}   ·   Temps : ${formaterTemps(this.chrono)}`);
-    this.texteRecord.setText(
-      this.record ? `Record sur ce bloc : ${this.record.mouvements} mouvements en ${formaterTemps(this.record.temps)}` : 'Pas encore de record sur ce bloc',
+    ui.force(this.force);
+    ui.score(
+      `Mouvements : ${this.mouvements}  ·  ${formaterTemps(this.chrono)}`,
+      this.record
+        ? `Record sur ce bloc : ${this.record.mouvements} mouvements en ${formaterTemps(this.record.temps)}`
+        : 'Pas encore de record sur ce bloc',
     );
-    this.texteEquilibre.setText(this.tombe || this.reussi ? '' : TEXTES_ETAT[b.etat]);
-    this.texteEquilibre.setColor('#' + couleurEtat.toString(16).padStart(6, '0'));
+    if (this.tombe || this.reussi) ui.equilibre('vide', '');
+    else ui.equilibre(b.etat, TEXTES_ETAT[b.etat]);
   }
 
   private dessinerMur(): void {

@@ -4,13 +4,57 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Jeu de bloc</title>
-    <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1f24; }
-      #jeu { width: 100%; height: 100%; }
-    </style>
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="jeu"></div>
+    <!-- Taches de couleur floues derrière le verre -->
+    <div class="fond" aria-hidden="true">
+      <span class="tache t1"></span><span class="tache t2"></span><span class="tache t3"></span><span class="tache t4"></span>
+    </div>
+
+    <div class="app">
+      <header class="verre barre">
+        <div class="bloc-force">
+          <span class="etiquette">Force</span>
+          <div class="jauge"><div id="jauge" class="jauge-remplie"></div></div>
+          <span id="force" class="valeur">100 %</span>
+        </div>
+
+        <div class="bloc-score">
+          <div id="score" class="score">Mouvements : 0 · 0:00</div>
+          <div id="record" class="petit"></div>
+        </div>
+
+        <div class="bloc-etat">
+          <span id="equilibre" class="pastille stable">Équilibre : stable</span>
+          <div id="bloc" class="petit"></div>
+        </div>
+
+        <nav class="boutons">
+          <button id="b-indice" class="bouton dore" type="button">💡 Indice <kbd>H</kbd></button>
+          <button id="b-rejouer" class="bouton" type="button">↺ Rejouer <kbd>R</kbd></button>
+          <button id="b-nouveau" class="bouton" type="button">✦ Nouveau bloc <kbd>N</kbd></button>
+        </nav>
+      </header>
+
+      <main class="verre carte">
+        <div id="jeu"></div>
+        <div id="bulle" class="verre bulle" hidden></div>
+        <div id="fenetre" class="voile" hidden>
+          <div class="verre fenetre">
+            <h2 id="fenetre-titre"></h2>
+            <p id="fenetre-texte"></p>
+            <div class="boutons">
+              <button id="f-rejouer" class="bouton" type="button">↺ Rejouer ce bloc</button>
+              <button id="f-nouveau" class="bouton fort" type="button">✦ Nouveau bloc</button>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer id="statut" class="verre barre statut"></footer>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

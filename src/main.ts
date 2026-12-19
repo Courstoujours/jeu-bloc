@@ -1,12 +1,12 @@
 import Phaser from 'phaser';
-import { MurScene } from './MurScene';
+import { MurScene, CADRE } from './MurScene';
 
 new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'jeu',
-  width: 1400,
-  height: 1000,
-  backgroundColor: '#1d1f24',
+  width: CADRE.largeur,
+  height: CADRE.hauteur,
+  transparent: true, // le verre de la carte se voit autour du mur
   scale: {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
