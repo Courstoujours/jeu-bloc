@@ -588,12 +588,12 @@ export class MurScene extends Phaser.Scene {
   private dessinerMur(): void {
     const g = this.add.graphics();
 
-    // Panneau en contreplaqué
-    g.fillStyle(0xc9a26b, 1);
+    // Panneaux gris, comme la résine des murs de salle
+    g.fillStyle(0x8c9199, 1);
     g.fillRect(MUR.x, MUR.y, MUR.largeur, MUR.hauteur);
 
     // Joints entre les panneaux (200 px de haut, 300 px de large)
-    g.lineStyle(2, 0x9c7a4a, 1);
+    g.lineStyle(2, 0x6e737b, 1);
     for (let y = MUR.y + 200; y < MUR.y + MUR.hauteur; y += 200) {
       g.lineBetween(MUR.x, y, MUR.x + MUR.largeur, y);
     }
@@ -602,7 +602,7 @@ export class MurScene extends Phaser.Scene {
     }
 
     // Trous de vis : c'est là que les prises sont fixées
-    g.fillStyle(0x5a4630, 1);
+    g.fillStyle(0x3d4148, 1);
     for (let x = MUR.x + PAS_GRILLE / 2; x < MUR.x + MUR.largeur; x += PAS_GRILLE) {
       for (let y = MUR.y + PAS_GRILLE / 2; y < MUR.y + MUR.hauteur; y += PAS_GRILLE) {
         g.fillCircle(x, y, 3);
@@ -610,7 +610,7 @@ export class MurScene extends Phaser.Scene {
     }
 
     // Cadre
-    g.lineStyle(6, 0x3b2e20, 1);
+    g.lineStyle(6, 0x2a2d33, 1);
     g.strokeRect(MUR.x, MUR.y, MUR.largeur, MUR.hauteur);
   }
 
