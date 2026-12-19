@@ -7,12 +7,15 @@ import {
   attache,
   articulation,
   resoudrePosture,
+  postureApresMouvement,
   type Appuis,
+  type Point,
   type Membre,
   type Posture,
 } from './grimpeur';
 import { bilan, TENUE, type Bilan, type Etat } from './equilibre';
 import { dessinerPrise } from './dessinPrises';
+import { dessinerGrimpeur } from './dessinGrimpeur';
 
 // Dimensions du mur, en pixels du jeu (le canevas fait 1400 x 1000).
 const MUR = { x: 100, y: 60, largeur: 1200, hauteur: 860 };
@@ -33,6 +36,17 @@ const FORCE = {
 };
 
 const CLE_RECORD = 'jeu-bloc:record';
+const DUREE_MOUVEMENT = 450; // ms : le corps se décale d'abord, puis le membre part vers la prise
+const GRAVITE = 2500; // px/s², pour l'animation de chute
+
+interface Animation {
+  membre: Membre;
+  de: Point;
+  vers: Point;
+  postureDe: Posture;
+  postureVers: Posture;
+  debut: number;
+}
 
 interface Record_ {
   mouvements: number;
@@ -62,6 +76,8 @@ export class MurScene extends Phaser.Scene {
   private record: Record_ | null = null;
   private bilanActuel!: Bilan;
   private messageTemporaire: { texte: string; jusqua: number } | null = null;
+  private anim: Animation | null = null;
+  private debutChute = 0;
 
   private gPrises!: Phaser.GameObjects.Graphics;
   private gGrimpeur!: Phaser.GameObjects.Graphics;
@@ -149,8 +165,10 @@ export class MurScene extends Phaser.Scene {
   }
 
   update(_temps: number, delta: number): void {
-    if (!this.tombe && !this.reussi) {
-      const b = (this.bilanActuel = this.calculerBilan());
+    this.bilanActuel = this.calculerBilan();
+    // Avant le premier mouvement, on est encore au sol : ni chrono ni fatigue
+    if (!this.tombe && !this.reussi && this.mouvements > 0) {
+      const b = this.bilanActuel;
       const dt = delta / 1000;
       this.chrono += dt;
       if (b.etat === 'bascule') {
@@ -194,7 +212,7 @@ export class MurScene extends Phaser.Scene {
     const occupants = MEMBRES.filter((m) => m !== membre && this.placement[m] === prise.id).length;
     if (occupants >= MAX_PAR_PRISE) return null;
     const placement = { ...this.placement, [membre]: prise.id };
-    return resoudrePosture(this.appuis(placement), this.posture.bassin);
+    return postureApresMouvement(membre, this.appuis(this.placement), this.appuis(placement), this.posture.bassin);
   }
 
   private choisir(membre: Membre | null): void {
@@ -212,6 +230,7 @@ export class MurScene extends Phaser.Scene {
       this.recommencer();
       return;
     }
+    if (this.anim) return; // on attend la fin du mouvement
 
     // 1. Un membre est choisi et on clique une prise à portée, même déjà occupée : on y va
     const prise = this.priseSous(x, y);
@@ -265,13 +284,31 @@ export class MurScene extends Phaser.Scene {
       this.chuter();
       return;
     }
-    this.force -= FORCE.coutMouvement * sur3.effort;
+    this.force -= this.coutMouvement(sur3);
+    this.anim = {
+      membre,
+      de: this.positionAffichee(membre, this.appuis(this.placement)),
+      vers: { x: 0, y: 0 },
+      postureDe: this.posture,
+      postureVers: posture,
+      debut: this.time.now,
+    };
     this.placement[membre] = prise.id;
+    this.anim.vers = this.positionAffichee(membre, this.appuis(this.placement));
     this.posture = posture;
     this.mouvements++;
     this.choisir(null);
-    if (this.force <= 0) this.chuter();
-    else if (this.placement.mainG === TOP && this.placement.mainD === TOP) this.gagner();
+    this.time.delayedCall(DUREE_MOUVEMENT, () => {
+      this.anim = null;
+      if (this.tombe) return;
+      if (this.force <= 0) this.chuter();
+      else if (this.placement.mainG === TOP && this.placement.mainD === TOP) this.gagner();
+    });
+  }
+
+  /** Force perdue pour un mouvement : moins cher si on s'est bien placé sur les 3 autres appuis. */
+  private coutMouvement(sur3: Bilan): number {
+    return FORCE.coutMouvement * sur3.effort * (sur3.etat === 'limite' ? 1.5 : 1);
   }
 
   private gagner(): void {
@@ -337,6 +374,7 @@ export class MurScene extends Phaser.Scene {
   private chuter(): void {
     this.tombe = true;
     this.glisse = false;
+    this.debutChute = this.time.now;
     this.force = Math.max(this.force, 0);
     this.choisir(null);
     this.texteChute.setText('Chute !\nClique pour recommencer').setVisible(true);
@@ -345,6 +383,7 @@ export class MurScene extends Phaser.Scene {
 
   private recommencer(): void {
     this.tombe = false;
+    this.anim = null;
     this.reussi = false;
     this.glisse = false;
     this.mouvements = 0;
@@ -395,12 +434,15 @@ export class MurScene extends Phaser.Scene {
         return `Attention : sans la ${NOMS_MEMBRES[this.selection].toLowerCase()}, tu pivotes et tu tombes !`;
       }
       const n = this.atteignables.size;
+      const sur3 = this.calculerBilan(this.selection);
+      const cout = Math.round(this.coutMouvement(sur3));
+      const conseil = sur3.etat === 'limite' ? ' Place ton bassin au-dessus des pieds pour payer moins.' : '';
       return n > 0
-        ? `${NOMS_MEMBRES[this.selection]} : clique une prise entourée de blanc (${n} à portée).`
+        ? `${NOMS_MEMBRES[this.selection]} : ${n} prise(s) à portée, ce mouvement coûte ~${cout} % de force.${conseil}`
         : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
     }
     if (this.mouvements === 0) return 'But : tenir le TOP à deux mains. Clique une main ou un pied, ou glisse le torse.';
-    return 'Clique une main (rose) ou un pied (bleu) pour le déplacer, ou glisse le torse pour te rééquilibrer.';
+    return 'Clique une main ou un pied pour le déplacer, ou glisse le torse pour te rééquilibrer.';
   }
 
   private redessinerPrises(): void {
@@ -431,60 +473,73 @@ export class MurScene extends Phaser.Scene {
     const g = this.gGrimpeur;
     g.clear();
     const appuis = this.appuis(this.placement);
-    const { bassin, epaules } = this.posture;
-    const couleurCorps = this.tombe ? 0x7a2b2b : this.glisse ? 0x3a3a55 : 0x2b2b33;
+    const extremites = {} as Record<Membre, { x: number; y: number }>;
+    for (const m of MEMBRES) extremites[m] = this.positionAffichee(m, appuis);
+    let posture = this.posture;
 
-    // Membres
-    for (const m of MEMBRES) {
-      const depart = attache(m, this.posture);
-      const fin = this.positionAffichee(m, appuis);
-      const coude = articulation(m, depart, fin);
-      g.lineStyle(10, couleurCorps, 1);
-      g.lineBetween(depart.x, depart.y, coude.x, coude.y);
-      g.lineBetween(coude.x, coude.y, fin.x, fin.y);
+    // Mouvement en cours : le corps se décale d'abord, puis le membre part en arc vers la prise
+    if (this.anim) {
+      const t = Math.min((this.time.now - this.anim.debut) / DUREE_MOUVEMENT, 1);
+      const tCorps = adoucir(Math.min(t / 0.5, 1));
+      const tMembre = adoucir(Math.min(Math.max((t - 0.25) / 0.75, 0), 1));
+      const { de, vers, postureDe, postureVers, membre } = this.anim;
+      posture = {
+        bassin: melanger(postureDe.bassin, postureVers.bassin, tCorps),
+        epaules: melanger(postureDe.epaules, postureVers.epaules, tCorps),
+      };
+      const p = melanger(de, vers, tMembre);
+      const ddx = vers.x - de.x;
+      const ddy = vers.y - de.y;
+      const n = Math.hypot(ddx, ddy) || 1;
+      const cote = membre === 'mainG' || membre === 'piedG' ? -1 : 1;
+      const arc = Math.sin(Math.PI * tMembre) * 14;
+      extremites[membre] = { x: p.x + (-ddy / n) * arc * cote, y: p.y + (ddx / n) * arc * cote };
     }
 
-    // Torse
-    g.lineStyle(18, couleurCorps, 1);
-    g.lineBetween(bassin.x, bassin.y, epaules.x, epaules.y);
-    g.lineStyle(10, couleurCorps, 1);
-    g.lineBetween(epaules.x - 22, epaules.y, epaules.x + 22, epaules.y);
-    g.lineBetween(bassin.x - 14, bassin.y, bassin.x + 14, bassin.y);
+    // Chute : tout le corps glisse jusqu'au tapis
+    if (this.tombe) {
+      const t = (this.time.now - this.debutChute) / 1000;
+      const plusBas = Math.max(...MEMBRES.map((m) => extremites[m].y), posture.bassin.y + 40);
+      const dy = Math.min(0.5 * GRAVITE * t * t, Math.max(0, 905 - plusBas));
+      posture = {
+        bassin: { x: posture.bassin.x, y: posture.bassin.y + dy },
+        epaules: { x: posture.epaules.x, y: posture.epaules.y + dy },
+      };
+      for (const m of MEMBRES) extremites[m] = { x: extremites[m].x, y: extremites[m].y + dy };
+    }
 
-    // Tête
-    const dx = epaules.x - bassin.x;
-    const dy = epaules.y - bassin.y;
-    const n = Math.hypot(dx, dy);
-    g.fillStyle(couleurCorps, 1);
-    g.fillCircle(epaules.x + (dx / n) * 26, epaules.y + (dy / n) * 26, 16);
+    dessinerGrimpeur(g, posture, { extremites, alpha: this.tombe ? 0.6 : 1, attrape: this.glisse });
+    if (this.tombe) return;
 
-    // Mains et pieds : le contour montre l'effort du membre (vert, orange, rouge)
+    // Anneau d'effort autour de chaque main et pied (vert, orange, rouge)
     const charges = this.bilanActuel.charges;
     for (const m of MEMBRES) {
-      const p = this.positionAffichee(m, appuis);
+      const p = extremites[m];
       const choisi = this.selection === m;
       const estMain = m === 'mainG' || m === 'mainD';
       const c = (charges[m] ?? 0) * (estMain ? 1 : 0.5);
       const couleurEffort = c < 0.3 ? 0x4cd964 : c < 0.6 ? 0xffa630 : 0xff4d4d;
-      g.lineStyle(4, couleurEffort, 1);
+      g.lineStyle(choisi ? 4 : 3, couleurEffort, this.tombe ? 0.4 : 0.95);
       g.strokeCircle(p.x, p.y, choisi ? 15 : 12);
-      g.fillStyle(estMain ? 0xff7ab8 : 0x7ae0ff, 1);
-      g.fillCircle(p.x, p.y, choisi ? 11 : 8);
-      g.lineStyle(choisi ? 3 : 2, choisi ? 0xffffff : 0x000000, 1);
-      g.strokeCircle(p.x, p.y, choisi ? 11 : 8);
+      if (choisi) {
+        g.lineStyle(2, 0xffffff, 1);
+        g.strokeCircle(p.x, p.y, 18);
+      }
     }
   }
 
   private redessinerInterface(): void {
     const g = this.gInterface;
     g.clear();
-    const b = this.bilanActuel;
+    // Membre choisi : on montre l'équilibre sur les 3 appuis qui restent pendant le mouvement
+    const b = this.selection ? this.calculerBilan(this.selection) : this.bilanActuel;
     const couleurEtat = COULEURS_ETAT[b.etat];
 
     // Zone des pieds et aplomb du centre de gravité
     if (b.zonePieds && !this.tombe) {
       const appuis = this.appuis(this.placement);
-      const yPieds = Math.max(appuis.piedG.y, appuis.piedD.y) + 22;
+      const piedsRestants = (['piedG', 'piedD'] as Membre[]).filter((m) => m !== this.selection);
+      const yPieds = Math.max(...piedsRestants.map((m) => appuis[m].y)) + 22;
       g.lineStyle(6, couleurEtat, 0.8);
       g.lineBetween(b.zonePieds[0] - 4, yPieds, b.zonePieds[1] + 4, yPieds);
       g.lineStyle(2, couleurEtat, 0.8);
@@ -549,6 +604,14 @@ export class MurScene extends Phaser.Scene {
     g.fillStyle(0x2f5d8a, 1);
     g.fillRoundedRect(MUR.x - 40, MUR.y + MUR.hauteur, MUR.largeur + 80, 60, 10);
   }
+}
+
+function adoucir(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+function melanger(a: Point, b: Point, t: number): Point {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
 }
 
 function formaterTemps(secondes: number): string {

@@ -2,7 +2,7 @@
 // et combien chaque membre doit forcer selon la prise qu'il tient.
 
 import type { TypePrise } from './prises';
-import { MEMBRES, type Appuis, type Membre, type Point, type Posture } from './grimpeur';
+import { MEMBRES, attache, longueur, type Appuis, type Membre, type Point, type Posture } from './grimpeur';
 
 /** Tenue d'une prise (1 = parfaite). Une main et un pied ne tiennent pas pareil. */
 export const TENUE: Record<TypePrise, { main: number; pied: number }> = {
@@ -13,10 +13,12 @@ export const TENUE: Record<TypePrise, { main: number; pied: number }> = {
 };
 
 export const REGLAGES = {
-  partPiedsMax: 0.65, // sur un mur vertical bien placé, les pieds portent ~65 % du poids
+  partPiedsMax: 0.72, // pieds bien sous les hanches, sur un mur vertical : ~70 % du poids
   margeDesequilibre: 60, // px hors des pieds pour que tout le poids bascule sur les mains
   bascule: 5, // px hors de tous les appuis : on pivote et on tombe
   poidsPieds: 0.3, // un pied fatigue bien moins qu'une main
+  brasTendu: 0.9, // au-delà de 90 % de sa longueur, le bras est « tendu » : il tient sur le squelette
+  coutBrasPlie: 1.6, // bras complètement plié : l'effort de la main est multiplié par ~2
 };
 
 export type Etat = 'stable' | 'limite' | 'bascule';
@@ -98,7 +100,7 @@ export function bilan(
     ecart = horsDe(centre.x, zonePieds[0], zonePieds[1]);
     const base = pieds.length === 2 ? REGLAGES.partPiedsMax : REGLAGES.partPiedsMax * 0.75;
     const transfert = Math.min(ecart / REGLAGES.margeDesequilibre, 1);
-    partPieds = base * (1 - 0.7 * transfert);
+    partPieds = base * (1 - 0.7 * transfert) * facteurPieds(pieds, posture, appuis);
   }
   if (mains.length === 0) partPieds = 1;
 
@@ -113,13 +115,35 @@ export function bilan(
   let effort = 0;
   for (const m of actifs) {
     const tenue = estMain(m) ? TENUE[types[m]].main : TENUE[types[m]].pied;
-    const c = ((parts[m] ?? 0) / tenue) * (estMain(m) ? torsion : 1);
+    const c = ((parts[m] ?? 0) / tenue) * (estMain(m) ? torsion * facteurBras(m, posture, appuis) : 1);
     charges[m] = c;
     effort += estMain(m) ? c : c * REGLAGES.poidsPieds;
   }
 
   const etat: Etat = dehors > REGLAGES.bascule || mains.length === 0 ? 'bascule' : ecart > 0 ? 'limite' : 'stable';
   return { centre, parts, charges, effort, etat, zonePieds };
+}
+
+/**
+ * Un pied porte bien quand il est sous la hanche (jambe qui pousse vers le haut),
+ * mal quand il est très sur le côté ou plus haut que la hanche.
+ */
+function facteurPieds(pieds: Membre[], posture: Posture, appuis: Appuis): number {
+  let total = 0;
+  for (const m of pieds) {
+    const h = attache(m, posture);
+    const d = Math.hypot(appuis[m].x - h.x, appuis[m].y - h.y) || 1;
+    const cos = (appuis[m].y - h.y) / d; // 1 = pied juste sous la hanche
+    total += Math.min(Math.max(0.4 + 0.6 * cos, 0.2), 1);
+  }
+  return total / pieds.length;
+}
+
+/** Bras plié : on tient avec les muscles au lieu de pendre sur le squelette. */
+export function facteurBras(m: Membre, posture: Posture, appuis: Appuis): number {
+  const e = attache(m, posture);
+  const extension = Math.hypot(appuis[m].x - e.x, appuis[m].y - e.y) / longueur(m);
+  return 1 + REGLAGES.coutBrasPlie * Math.max(0, REGLAGES.brasTendu - extension);
 }
 
 function minMax(v: number[]): [number, number] {

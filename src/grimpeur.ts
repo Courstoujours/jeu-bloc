@@ -124,12 +124,36 @@ export function articulation(m: Membre, depart: Point, fin: Point): Point {
   const milieu = moyenne(depart, fin);
   const h = Math.sqrt(Math.max(seg * seg - (d / 2) * (d / 2), 0));
   const n = Math.hypot(dx, dy) || 1;
-  // Perpendiculaire au segment, orientée vers l'extérieur
+  // Perpendiculaire au segment, orientée vers l'extérieur du corps,
+  // et vers le bas pour un coude, vers le haut pour un genou
   let px = -dy / n;
   let py = dx / n;
-  if (Math.sign(px) !== cote(m) && px !== 0) {
+  const vertical = estMain(m) ? 0.5 : -0.5;
+  if (cote(m) * px + vertical * py < 0) {
     px = -px;
     py = -py;
   }
   return { x: milieu.x + px * h, y: milieu.y + py * h };
+}
+
+/**
+ * Posture après avoir posé un membre sur une nouvelle prise.
+ * Si un pied monte, le grimpeur pousse dessus et se relève : on vise un bassin
+ * au-dessus de ce pied, puis on prend la position tenable la plus proche.
+ * Sinon il reste pendu, bras tendus (on laisse le corps descendre un peu).
+ */
+export function postureApresMouvement(
+  membre: Membre,
+  avant: Appuis,
+  apres: Appuis,
+  bassin: Point,
+): Posture | null {
+  const pieds = !estMain(membre);
+  if (pieds && apres[membre].y < avant[membre].y - 20) {
+    const pied = apres[membre];
+    const cible = { x: bassin.x + (pied.x - bassin.x) * 0.6, y: pied.y - MESURES.jambe * 0.55 };
+    const relevee = resoudrePosture(apres, cible, 0);
+    if (relevee) return relevee;
+  }
+  return resoudrePosture(apres, bassin);
 }
