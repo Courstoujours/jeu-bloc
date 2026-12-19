@@ -1,16 +1,9 @@
 // Équilibre et effort : comment le poids du grimpeur se répartit sur ses appuis,
 // et combien chaque membre doit forcer selon la prise qu'il tient.
 
-import type { TypePrise } from './prises';
+import type { Prise } from './prises';
 import { MEMBRES, attache, longueur, type Appuis, type Membre, type Point, type Posture } from './grimpeur';
 
-/** Tenue d'une prise (1 = parfaite). Une main et un pied ne tiennent pas pareil. */
-export const TENUE: Record<TypePrise, { main: number; pied: number }> = {
-  bac: { main: 1.0, pied: 1.0 },
-  pince: { main: 0.6, pied: 0.6 },
-  plat: { main: 0.45, pied: 0.65 },
-  reglette: { main: 0.35, pied: 0.8 },
-};
 
 export const REGLAGES = {
   partPiedsMax: 0.72, // pieds bien sous les hanches, sur un mur vertical : ~70 % du poids
@@ -75,12 +68,13 @@ function levier(membres: Membre[], appuis: Appuis, cx: number, part: number, par
 
 /**
  * Bilan d'une position.
+ * @param types la prise tenue par chaque membre (pour sa préhension)
  * @param actifs les membres posés (on en retire un quand il bouge)
  */
 export function bilan(
   posture: Posture,
   appuis: Appuis,
-  types: Record<Membre, TypePrise>,
+  types: Record<Membre, Prise>,
   actifs: Membre[] = MEMBRES,
 ): Bilan {
   const centre = centreGravite(posture);
@@ -100,7 +94,7 @@ export function bilan(
     ecart = horsDe(centre.x, zonePieds[0], zonePieds[1]);
     const base = pieds.length === 2 ? REGLAGES.partPiedsMax : REGLAGES.partPiedsMax * 0.75;
     const transfert = Math.min(ecart / REGLAGES.margeDesequilibre, 1);
-    partPieds = base * (1 - 0.7 * transfert) * facteurPieds(pieds, posture, appuis);
+    partPieds = base * (1 - 0.7 * transfert) * facteurPieds(pieds, posture, appuis, types);
   }
   if (mains.length === 0) partPieds = 1;
 
@@ -114,27 +108,31 @@ export function bilan(
   const charges: Partial<Record<Membre, number>> = {};
   let effort = 0;
   for (const m of actifs) {
-    const tenue = estMain(m) ? TENUE[types[m]].main : TENUE[types[m]].pied;
+    const tenue = estMain(m) ? types[m].main : types[m].pied;
     const c = ((parts[m] ?? 0) / tenue) * (estMain(m) ? torsion * facteurBras(m, posture, appuis) : 1);
     charges[m] = c;
     effort += estMain(m) ? c : c * REGLAGES.poidsPieds;
   }
 
+  // « bascule » = on pivote : ça coûte beaucoup de force, mais ce n'est plus une chute directe
   const etat: Etat = dehors > REGLAGES.bascule || mains.length === 0 ? 'bascule' : ecart > 0 ? 'limite' : 'stable';
   return { centre, parts, charges, effort, etat, zonePieds };
 }
 
 /**
  * Un pied porte bien quand il est sous la hanche (jambe qui pousse vers le haut),
- * mal quand il est très sur le côté ou plus haut que la hanche.
+ * moins quand il est très sur le côté. Plus haut que la hanche, il sert de crochet
+ * (talon ou pointe) : il porte encore beaucoup sur une bonne prise, peu sur une mauvaise.
  */
-function facteurPieds(pieds: Membre[], posture: Posture, appuis: Appuis): number {
+function facteurPieds(pieds: Membre[], posture: Posture, appuis: Appuis, types: Record<Membre, Prise>): number {
   let total = 0;
   for (const m of pieds) {
     const h = attache(m, posture);
     const d = Math.hypot(appuis[m].x - h.x, appuis[m].y - h.y) || 1;
-    const cos = (appuis[m].y - h.y) / d; // 1 = pied juste sous la hanche
-    total += Math.min(Math.max(0.4 + 0.6 * cos, 0.2), 1);
+    const cos = (appuis[m].y - h.y) / d; // 1 = pied juste sous la hanche, -1 = au-dessus
+    const pousse = Math.min(Math.max(0.4 + 0.6 * cos, 0.2), 1);
+    const crochet = 0.2 + 0.6 * types[m].main; // un talon accroche comme une main : bon sur un bac, pas sur une réglette
+    total += cos >= 0 ? pousse : Math.max(pousse, crochet);
   }
   return total / pieds.length;
 }
@@ -148,4 +146,27 @@ export function facteurBras(m: Membre, posture: Posture, appuis: Appuis): number
 
 function minMax(v: number[]): [number, number] {
   return [Math.min(...v), Math.max(...v)];
+}
+
+// Réglages de la jauge de force (en points par seconde, sur 100)
+export const FORCE = {
+  seuilRepos: 0.7, // en dessous de cet effort, on récupère
+  perte: 3, // points perdus par seconde et par unité d'effort au-dessus du seuil
+  recuperation: 15, // points regagnés par seconde et par unité d'effort sous le seuil
+  perteBascule: 6, // quand on pivote, les bras s'épuisent vite (mais on ne tombe qu'à force nulle)
+  coutMouvement: 2, // un mouvement coûte cet effort × l'effort sur 3 appuis
+};
+
+/** Force perdue pour un mouvement : moins cher si on s'est bien placé sur les 3 autres appuis. */
+export function coutMouvement(sur3: Bilan): number {
+  // Décalé : 50 % plus cher. Hors de tous les appuis (on pivote) : deux fois plus cher.
+  const facteur = sur3.etat === 'bascule' ? 2 : sur3.etat === 'limite' ? 1.5 : 1;
+  return FORCE.coutMouvement * sur3.effort * facteur;
+}
+
+/** Variation de force pendant dt secondes dans une position donnée. */
+export function variationForce(b: Bilan, dt: number): number {
+  if (b.etat === 'bascule') return -FORCE.perteBascule * dt;
+  if (b.effort > FORCE.seuilRepos) return -(b.effort - FORCE.seuilRepos) * FORCE.perte * dt;
+  return (FORCE.seuilRepos - b.effort) * FORCE.recuperation * dt;
 }

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { PRISES, TYPES, DEPART_MAINS, TOP, type Prise, type TypePrise } from './prises';
+import { PRISES, TYPES, DEPART_MAINS, TOP, BLOC_CLASSIQUE, installerBloc, type Prise } from './prises';
+import { nouveauBloc } from './generateur';
 import {
   MEMBRES,
   NOMS_MEMBRES,
@@ -13,7 +14,7 @@ import {
   type Membre,
   type Posture,
 } from './grimpeur';
-import { bilan, TENUE, type Bilan, type Etat } from './equilibre';
+import { bilan, coutMouvement, variationForce, type Bilan, type Etat } from './equilibre';
 import { dessinerPrise } from './dessinPrises';
 import { dessinerGrimpeur } from './dessinGrimpeur';
 
@@ -26,16 +27,8 @@ const RAYON_TORSE = 22; // zone cliquable du torse, pour déplacer le bassin
 
 const DEPART: Record<Membre, number> = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 };
 
-// Réglages de la jauge de force (en points par seconde, sur 100)
-const FORCE = {
-  seuilRepos: 0.7, // en dessous de cet effort, on récupère
-  perte: 9, // points perdus par seconde et par unité d'effort au-dessus du seuil
-  recuperation: 10, // points regagnés par seconde et par unité d'effort sous le seuil
-  perteBascule: 45, // quand on pivote, on lâche en 2 secondes environ
-  coutMouvement: 6, // un mouvement coûte cet effort × l'effort sur 3 appuis
-};
 
-const CLE_RECORD = 'jeu-bloc:record';
+const CLE_RECORD = 'jeu-bloc:record:'; // + numéro du bloc
 const DUREE_MOUVEMENT = 450; // ms : le corps se décale d'abord, puis le membre part vers la prise
 const GRAVITE = 2500; // px/s², pour l'animation de chute
 
@@ -57,13 +50,18 @@ const COULEURS_ETAT: Record<Etat, number> = { stable: 0x4cd964, limite: 0xffa630
 const TEXTES_ETAT: Record<Etat, string> = {
   stable: 'Équilibre : stable',
   limite: 'Équilibre : décalé, les bras forcent',
-  bascule: 'Équilibre : tu pivotes !',
+  bascule: 'Équilibre : tu pivotes, tes bras s\'épuisent !',
 };
 
 export class MurScene extends Phaser.Scene {
   private placement: Record<Membre, number> = { ...DEPART };
+
   private posture!: Posture;
   private postureDepart!: Posture;
+  private graine = 0; // numéro du bloc en cours (0 = bloc classique)
+  private solution = 0;
+  private etiquettes: Phaser.GameObjects.Text[] = [];
+  private texteBloc!: Phaser.GameObjects.Text;
   private selection: Membre | null = null;
   private atteignables = new Set<number>();
   private survol: Prise | null = null;
@@ -111,13 +109,22 @@ export class MurScene extends Phaser.Scene {
         e.stopPropagation();
         this.recommencer();
       });
-    this.record = lireRecord();
+    this.add
+      .text(110, 50, '✦ Nouveau bloc (N)', { fontFamily: 'sans-serif', fontSize: '14px', color: '#9fd3ff' })
+      .setOrigin(0, 0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => {
+        e.stopPropagation();
+        this.changerDeBloc();
+      });
+    this.texteBloc = this.add
+      .text(1290, 50, '', { fontFamily: 'sans-serif', fontSize: '14px', color: '#b8b8c0' })
+      .setOrigin(1, 0.5);
     this.add.text(110, 20, 'Force', { fontFamily: 'sans-serif', fontSize: '16px', color: '#f2f2f2' });
 
     this.gPrises = this.add.graphics();
     const style = { fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', fontStyle: 'bold' };
-    for (const id of DEPART_MAINS) this.add.text(PRISES[id].x, PRISES[id].y - 34, 'D', style).setOrigin(0.5);
-    this.add.text(PRISES[TOP].x, PRISES[TOP].y - 36, 'TOP', style).setOrigin(0.5);
+    this.etiquettes = ['D', 'D', 'TOP'].map((t) => this.add.text(0, 0, t, style).setOrigin(0.5));
     this.gGrimpeur = this.add.graphics();
     this.gInterface = this.add.graphics();
 
@@ -151,33 +158,53 @@ export class MurScene extends Phaser.Scene {
       .setDepth(20)
       .setVisible(false);
 
-    const posture = resoudrePosture(this.appuis(this.placement), { x: 725, y: 720 });
-    if (!posture) throw new Error('La position de départ est impossible');
-    this.postureDepart = posture;
-    this.posture = posture;
-    this.bilanActuel = this.calculerBilan();
+    // Un bloc précis peut être demandé dans l'adresse : ?bloc=1234 (0 = le bloc classique)
+    const demande = new URLSearchParams(window.location.search).get('bloc');
+    this.changerDeBloc(demande !== null && /^\d+$/.test(demande) ? Number(demande) : undefined);
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.clic(p.worldX, p.worldY));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.survoler(p.worldX, p.worldY));
     this.input.on('pointerup', () => this.lacher());
     this.input.keyboard?.on('keydown-ESC', () => this.choisir(null));
     this.input.keyboard?.on('keydown-R', () => this.recommencer());
+    this.input.keyboard?.on('keydown-N', () => this.changerDeBloc());
+  }
+
+  /** Tire un nouveau bloc faisable (ou charge le bloc demandé) et remet le grimpeur au départ. */
+  private changerDeBloc(graine?: number): void {
+    const bloc = graine === 0 ? null : nouveauBloc(graine);
+    if (bloc) {
+      installerBloc(bloc.prises);
+      this.graine = bloc.graine;
+      this.solution = bloc.solution;
+      this.postureDepart = bloc.postureDepart;
+    } else {
+      // Bloc classique (demandé, ou si le générateur n'a rien trouvé)
+      installerBloc(BLOC_CLASSIQUE);
+      this.graine = 0;
+      this.solution = 9;
+      this.postureDepart = resoudrePosture(this.appuis({ mainG: 0, mainD: 1, piedG: 2, piedD: 3 }), { x: 725, y: 720 })!;
+    }
+    const [d1, d2] = DEPART_MAINS.map((id) => PRISES[id]);
+    this.etiquettes[0].setPosition(d1.x, d1.y - 34);
+    this.etiquettes[1].setPosition(d2.x, d2.y - 34);
+    this.etiquettes[2].setPosition(PRISES[TOP].x, PRISES[TOP].y - 36);
+    this.texteBloc.setText(`Bloc n° ${this.graine} · une solution en ${this.solution} mouvements`);
+    this.record = lireRecord(this.graine);
+    // L'adresse garde le numéro du bloc, pour le rejouer ou le partager
+    const url = new URL(window.location.href);
+    url.searchParams.set('bloc', String(this.graine));
+    window.history.replaceState(null, '', url);
+    this.recommencer();
   }
 
   update(_temps: number, delta: number): void {
     this.bilanActuel = this.calculerBilan();
     // Avant le premier mouvement, on est encore au sol : ni chrono ni fatigue
     if (!this.tombe && !this.reussi && this.mouvements > 0) {
-      const b = this.bilanActuel;
       const dt = delta / 1000;
       this.chrono += dt;
-      if (b.etat === 'bascule') {
-        this.force -= FORCE.perteBascule * dt;
-      } else if (b.effort > FORCE.seuilRepos) {
-        this.force -= (b.effort - FORCE.seuilRepos) * FORCE.perte * dt;
-      } else {
-        this.force += (FORCE.seuilRepos - b.effort) * FORCE.recuperation * dt;
-      }
+      this.force += variationForce(this.bilanActuel, dt);
       this.force = Math.min(this.force, 100);
       if (this.force <= 0) this.chuter();
     }
@@ -195,9 +222,9 @@ export class MurScene extends Phaser.Scene {
     return a;
   }
 
-  private types(): Record<Membre, TypePrise> {
-    const t = {} as Record<Membre, TypePrise>;
-    for (const m of MEMBRES) t[m] = PRISES[this.placement[m]].type;
+  private types(): Record<Membre, Prise> {
+    const t = {} as Record<Membre, Prise>;
+    for (const m of MEMBRES) t[m] = PRISES[this.placement[m]];
     return t;
   }
 
@@ -226,8 +253,13 @@ export class MurScene extends Phaser.Scene {
   }
 
   private clic(x: number, y: number): void {
-    if (this.tombe || this.reussi) {
+    // Après une chute, on retente le même bloc ; après une réussite, on passe au suivant
+    if (this.tombe) {
       this.recommencer();
+      return;
+    }
+    if (this.reussi) {
+      this.changerDeBloc();
       return;
     }
     if (this.anim) return; // on attend la fin du mouvement
@@ -278,13 +310,9 @@ export class MurScene extends Phaser.Scene {
       this.afficherMessage(`${NOMS_MEMBRES[membre]} : cette prise est hors de portée.`);
       return;
     }
-    // Pendant le mouvement, on ne tient que sur 3 appuis
+    // Pendant le mouvement, on ne tient que sur 3 appuis : mal placé, ça coûte plus cher
     const sur3 = this.calculerBilan(membre);
-    if (sur3.etat === 'bascule') {
-      this.chuter();
-      return;
-    }
-    this.force -= this.coutMouvement(sur3);
+    this.force -= coutMouvement(sur3);
     this.anim = {
       membre,
       de: this.positionAffichee(membre, this.appuis(this.placement)),
@@ -306,10 +334,6 @@ export class MurScene extends Phaser.Scene {
     });
   }
 
-  /** Force perdue pour un mouvement : moins cher si on s'est bien placé sur les 3 autres appuis. */
-  private coutMouvement(sur3: Bilan): number {
-    return FORCE.coutMouvement * sur3.effort * (sur3.etat === 'limite' ? 1.5 : 1);
-  }
 
   private gagner(): void {
     this.reussi = true;
@@ -322,7 +346,7 @@ export class MurScene extends Phaser.Scene {
     if (nouveau) {
       this.record = score;
       try {
-        localStorage.setItem(CLE_RECORD, JSON.stringify(score));
+        localStorage.setItem(CLE_RECORD + this.graine, JSON.stringify(score));
       } catch {
         // stockage indisponible (navigation privée) : tant pis pour le record
       }
@@ -331,7 +355,7 @@ export class MurScene extends Phaser.Scene {
       .setText(
         `Bloc réussi !\n${score.mouvements} mouvements en ${formaterTemps(score.temps)}` +
           (nouveau ? '\nNouveau record !' : '') +
-          '\n\nClique pour recommencer',
+          '\n\nClique pour un nouveau bloc (R pour rejouer celui-ci)',
       )
       .setVisible(true);
   }
@@ -347,10 +371,10 @@ export class MurScene extends Phaser.Scene {
       this.survol = prise;
       if (prise) {
         const info = TYPES[prise.type];
-        const tenue = TENUE[prise.type];
         this.texteSurvol
           .setText(
-            `${info.nom}\n${info.description}\nTenue : main ${Math.round(tenue.main * 100)} %, pied ${Math.round(tenue.pied * 100)} %`,
+            `${info.nom}${prise.taille > 1.1 ? ' (grosse)' : prise.taille < 0.9 ? ' (petite)' : ''}\n${info.description}\n` +
+              `Main : ${etoiles(prise.main)}  ${Math.round(prise.main * 100)} %\nPied : ${etoiles(prise.pied)}  ${Math.round(prise.pied * 100)} %`,
           )
           .setVisible(true);
       } else {
@@ -377,7 +401,7 @@ export class MurScene extends Phaser.Scene {
     this.debutChute = this.time.now;
     this.force = Math.max(this.force, 0);
     this.choisir(null);
-    this.texteChute.setText('Chute !\nClique pour recommencer').setVisible(true);
+    this.texteChute.setText('Plus de force, chute !\nClique pour retenter ce bloc\n(N pour en changer)').setVisible(true);
     this.cameras.main.shake(250, 0.008);
   }
 
@@ -425,18 +449,20 @@ export class MurScene extends Phaser.Scene {
   }
 
   private statut(): string {
-    if (this.tombe) return 'Tu es tombé. Clique pour recommencer.';
-    if (this.reussi) return 'Bravo ! Clique pour retenter avec moins de mouvements.';
+    if (this.tombe) return 'Tu es tombé. Clique pour retenter, ou N pour un nouveau bloc.';
+    if (this.reussi) return 'Bravo ! Clique pour un nouveau bloc, ou R pour le refaire en moins de mouvements.';
     if (this.messageTemporaire && this.time.now < this.messageTemporaire.jusqua) return this.messageTemporaire.texte;
     if (this.glisse) return 'Déplace le bassin pour mettre ton poids au-dessus des pieds.';
     if (this.selection) {
-      if (this.calculerBilan(this.selection).etat === 'bascule') {
-        return `Attention : sans la ${NOMS_MEMBRES[this.selection].toLowerCase()}, tu pivotes et tu tombes !`;
-      }
       const n = this.atteignables.size;
       const sur3 = this.calculerBilan(this.selection);
-      const cout = Math.round(this.coutMouvement(sur3));
-      const conseil = sur3.etat === 'limite' ? ' Place ton bassin au-dessus des pieds pour payer moins.' : '';
+      const cout = Math.round(coutMouvement(sur3));
+      const conseil =
+        sur3.etat === 'bascule'
+          ? ' Sans ce membre tu pivotes : recentre ton bassin !'
+          : sur3.etat === 'limite'
+            ? ' Place ton bassin au-dessus des pieds pour payer moins.'
+            : '';
       return n > 0
         ? `${NOMS_MEMBRES[this.selection]} : ${n} prise(s) à portée, ce mouvement coûte ~${cout} % de force.${conseil}`
         : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
@@ -563,7 +589,7 @@ export class MurScene extends Phaser.Scene {
 
     this.texteScore.setText(`Mouvements : ${this.mouvements}   ·   Temps : ${formaterTemps(this.chrono)}`);
     this.texteRecord.setText(
-      this.record ? `Record : ${this.record.mouvements} mouvements en ${formaterTemps(this.record.temps)}` : 'Pas encore de record',
+      this.record ? `Record sur ce bloc : ${this.record.mouvements} mouvements en ${formaterTemps(this.record.temps)}` : 'Pas encore de record sur ce bloc',
     );
     this.texteEquilibre.setText(this.tombe || this.reussi ? '' : TEXTES_ETAT[b.etat]);
     this.texteEquilibre.setColor('#' + couleurEtat.toString(16).padStart(6, '0'));
@@ -606,6 +632,12 @@ export class MurScene extends Phaser.Scene {
   }
 }
 
+/** Préhension en 5 étoiles. */
+function etoiles(v: number): string {
+  const n = Math.max(1, Math.min(5, Math.round(v * 5)));
+  return '★'.repeat(n) + '☆'.repeat(5 - n);
+}
+
 function adoucir(t: number): number {
   return t * t * (3 - 2 * t);
 }
@@ -619,9 +651,9 @@ function formaterTemps(secondes: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function lireRecord(): Record_ | null {
+function lireRecord(graine: number): Record_ | null {
   try {
-    const brut = localStorage.getItem(CLE_RECORD);
+    const brut = localStorage.getItem(CLE_RECORD + graine);
     return brut ? (JSON.parse(brut) as Record_) : null;
   } catch {
     return null;

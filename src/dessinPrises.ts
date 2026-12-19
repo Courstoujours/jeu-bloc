@@ -65,6 +65,10 @@ export const COULEURS_PRISES = {
 
 export function dessinerPrise(g: Graphics, prise: Prise): void {
   const { x, y, id } = prise;
+  // Plus la prise est grosse, mieux elle se tient : on la dessine à sa taille
+  const k = prise.taille;
+  const forme_ = (cx: number, cy: number, rx: number, ry: number, graine: number, irr: number, rot = 0) =>
+    forme(x + (cx - x) * k, y + (cy - y) * k, rx * k, ry * k, graine, irr, rot);
   const base = COULEURS_PRISES[prise.type];
   const sombre = nuance(base, 0.72);
   const clair = nuance(base, 1.25);
@@ -72,40 +76,40 @@ export function dessinerPrise(g: Graphics, prise: Prise): void {
   switch (prise.type) {
     case 'bac': {
       // Grosse prise ronde avec une poche profonde en haut
-      const contour = forme(x, y, 21, 18, id, 0.35, bruit(id, 9) * 0.4);
-      remplir(g, forme(x + 2, y + 3, 21, 18, id, 0.35, bruit(id, 9) * 0.4), 0x000000, 0.25);
+      const contour = forme_(x, y, 21, 18, id, 0.35, bruit(id, 9) * 0.4);
+      remplir(g, forme_(x + 2, y + 3, 21, 18, id, 0.35, bruit(id, 9) * 0.4), 0x000000, 0.25);
       remplir(g, contour, base);
-      remplir(g, forme(x, y + 4, 16, 12, id + 1, 0.2), sombre);
-      remplir(g, forme(x, y - 6, 12, 6, id + 2, 0.15), nuance(base, 0.35)); // la poche
+      remplir(g, forme_(x, y + 4, 16, 12, id + 1, 0.2), sombre);
+      remplir(g, forme_(x, y - 6, 12, 6, id + 2, 0.15), nuance(base, 0.35)); // la poche
       vis(g, x, y + 7);
       break;
     }
     case 'reglette': {
       // Petit rebord en bois : une lame avec une tranche plus claire sur le dessus
       const rot = bruit(id, 9) * 0.12;
-      remplir(g, forme(x + 2, y + 3, 22, 6, id, 0.1, rot), 0x000000, 0.25);
-      remplir(g, forme(x, y, 22, 6, id, 0.1, rot), sombre);
-      remplir(g, forme(x, y - 2, 20, 3, id + 1, 0.05, rot), clair);
+      remplir(g, forme_(x + 2, y + 3, 22, 6, id, 0.1, rot), 0x000000, 0.25);
+      remplir(g, forme_(x, y, 22, 6, id, 0.1, rot), sombre);
+      remplir(g, forme_(x, y - 2, 20, 3, id + 1, 0.05, rot), clair);
       vis(g, x, y + 1);
       break;
     }
     case 'pince': {
       // Prise haute et étroite, à serrer
       const rot = bruit(id, 9) * 0.35;
-      remplir(g, forme(x + 2, y + 3, 10, 21, id, 0.3, rot), 0x000000, 0.25);
-      remplir(g, forme(x, y, 10, 21, id, 0.3, rot), base);
-      remplir(g, forme(x + 3, y + 2, 5, 16, id + 1, 0.2, rot), sombre);
-      remplir(g, forme(x - 3, y - 6, 3, 8, id + 2, 0.2, rot), clair);
+      remplir(g, forme_(x + 2, y + 3, 10, 21, id, 0.3, rot), 0x000000, 0.25);
+      remplir(g, forme_(x, y, 10, 21, id, 0.3, rot), base);
+      remplir(g, forme_(x + 3, y + 2, 5, 16, id + 1, 0.2, rot), sombre);
+      remplir(g, forme_(x - 3, y - 6, 3, 8, id + 2, 0.2, rot), clair);
       vis(g, x, y);
       break;
     }
     case 'plat': {
       // Dôme large et lisse, sans rebord : un grand reflet, pas de poche
       const rot = bruit(id, 9) * 0.25;
-      remplir(g, forme(x + 2, y + 3, 24, 15, id, 0.25, rot), 0x000000, 0.25);
-      remplir(g, forme(x, y, 24, 15, id, 0.25, rot), sombre);
-      remplir(g, forme(x - 2, y - 2, 20, 11, id + 1, 0.2, rot), base);
-      remplir(g, forme(x - 7, y - 6, 8, 4, id + 2, 0.2, rot), clair);
+      remplir(g, forme_(x + 2, y + 3, 24, 15, id, 0.25, rot), 0x000000, 0.25);
+      remplir(g, forme_(x, y, 24, 15, id, 0.25, rot), sombre);
+      remplir(g, forme_(x - 2, y - 2, 20, 11, id + 1, 0.2, rot), base);
+      remplir(g, forme_(x - 7, y - 6, 8, 4, id + 2, 0.2, rot), clair);
       vis(g, x + 4, y + 2);
       break;
     }
