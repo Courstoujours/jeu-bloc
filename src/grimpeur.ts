@@ -25,6 +25,9 @@ export const MESURES = {
   hanches: 14, // demi-largeur du bassin
 };
 
+/** Un membre ne peut pas se replier plus que cette fraction de sa longueur. */
+export const REPLI_MIN = 0.35;
+
 export const MAX_PAR_PRISE = 2; // deux membres peuvent partager une prise
 
 export type Appuis = Record<Membre, Point>;
@@ -66,10 +69,12 @@ export function longueur(m: Membre): number {
  * Place le corps pour que chaque membre atteigne sa prise.
  * On part de la position précédente, on laisse le corps « tomber » un peu
  * (gravité), puis on le rapproche des prises trop loin jusqu'à ce que tout tienne.
+ * Avec affaissement = 0 et un point de départ choisi par le joueur, on obtient
+ * la position la plus proche de ce point où toutes les prises restent tenues.
  * Renvoie null si aucune position ne permet d'atteindre toutes les prises.
  */
-export function resoudrePosture(appuis: Appuis, depart: Point): Posture | null {
-  const bassin = { x: depart.x, y: depart.y + 15 };
+export function resoudrePosture(appuis: Appuis, depart: Point, affaissement = 15): Posture | null {
+  const bassin = { x: depart.x, y: depart.y + affaissement };
   for (let i = 0; i < 200; i++) {
     let corrX = 0;
     let corrY = 0;
@@ -78,8 +83,9 @@ export function resoudrePosture(appuis: Appuis, depart: Point): Posture | null {
       const a = attache(m, posture);
       const p = appuis[m];
       const d = Math.hypot(p.x - a.x, p.y - a.y);
-      const exces = d - longueur(m);
-      if (exces > 0) {
+      // Trop loin : on rapproche le corps. Trop près (membre écrasé) : on l'écarte.
+      const exces = d > longueur(m) ? d - longueur(m) : d < longueur(m) * REPLI_MIN ? d - longueur(m) * REPLI_MIN : 0;
+      if (exces !== 0 && d > 0.001) {
         corrX += ((p.x - a.x) / d) * exces;
         corrY += ((p.y - a.y) / d) * exces;
       }
@@ -91,7 +97,8 @@ export function resoudrePosture(appuis: Appuis, depart: Point): Posture | null {
   const posture = { bassin, epaules: calculerEpaules(bassin, appuis) };
   for (const m of MEMBRES) {
     const a = attache(m, posture);
-    if (Math.hypot(appuis[m].x - a.x, appuis[m].y - a.y) > longueur(m) + 1) return null;
+    const d = Math.hypot(appuis[m].x - a.x, appuis[m].y - a.y);
+    if (d > longueur(m) + 1 || d < longueur(m) * REPLI_MIN - 1) return null;
   }
   return posture;
 }

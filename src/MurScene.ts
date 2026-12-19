@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { PRISES, TYPES, type Prise } from './prises';
+import { PRISES, TYPES, type Prise, type TypePrise } from './prises';
 import {
   MEMBRES,
   NOMS_MEMBRES,
@@ -11,32 +11,53 @@ import {
   type Membre,
   type Posture,
 } from './grimpeur';
+import { bilan, TENUE, type Bilan, type Etat } from './equilibre';
 
 // Dimensions du mur, en pixels du jeu (le canevas fait 1400 x 1000).
 const MUR = { x: 100, y: 60, largeur: 1200, hauteur: 860 };
 const PAS_GRILLE = 50; // trous de vis tous les 50 px, comme sur un vrai pan
 const RAYON_PRISE = 18;
 const RAYON_EXTREMITE = 16; // zone cliquable d'une main ou d'un pied
+const RAYON_TORSE = 22; // zone cliquable du torse, pour déplacer le bassin
 
-const COULEURS_MEMBRES: Record<Membre, number> = {
-  mainG: 0xff7ab8,
-  mainD: 0xff7ab8,
-  piedG: 0x7ae0ff,
-  piedD: 0x7ae0ff,
+const DEPART: Record<Membre, number> = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 };
+
+// Réglages de la jauge de force (en points par seconde, sur 100)
+const FORCE = {
+  seuilRepos: 0.7, // en dessous de cet effort, on récupère
+  perte: 12, // points perdus par seconde et par unité d'effort au-dessus du seuil
+  recuperation: 10, // points regagnés par seconde et par unité d'effort sous le seuil
+  perteBascule: 45, // quand on pivote, on lâche en 2 secondes environ
+  coutMouvement: 6, // un mouvement coûte cet effort × l'effort sur 3 appuis
+};
+
+const COULEURS_ETAT: Record<Etat, number> = { stable: 0x4cd964, limite: 0xffa630, bascule: 0xff4d4d };
+const TEXTES_ETAT: Record<Etat, string> = {
+  stable: 'Équilibre : stable',
+  limite: 'Équilibre : décalé, les bras forcent',
+  bascule: 'Équilibre : tu pivotes !',
 };
 
 export class MurScene extends Phaser.Scene {
-  // Prise occupée par chaque membre
-  private placement: Record<Membre, number> = { mainG: 0, mainD: 1, piedG: 2, piedD: 3 };
+  private placement: Record<Membre, number> = { ...DEPART };
   private posture!: Posture;
+  private postureDepart!: Posture;
   private selection: Membre | null = null;
   private atteignables = new Set<number>();
   private survol: Prise | null = null;
+  private glisse = false; // le joueur déplace le bassin
+  private force = 100;
+  private tombe = false;
+  private bilanActuel!: Bilan;
+  private messageTemporaire: { texte: string; jusqua: number } | null = null;
 
   private gPrises!: Phaser.GameObjects.Graphics;
   private gGrimpeur!: Phaser.GameObjects.Graphics;
+  private gInterface!: Phaser.GameObjects.Graphics;
   private texteStatut!: Phaser.GameObjects.Text;
   private texteSurvol!: Phaser.GameObjects.Text;
+  private texteEquilibre!: Phaser.GameObjects.Text;
+  private texteChute!: Phaser.GameObjects.Text;
 
   constructor() {
     super('mur');
@@ -47,16 +68,17 @@ export class MurScene extends Phaser.Scene {
     this.dessinerSol();
 
     this.add
-      .text(700, 30, 'Jeu de bloc : prototype', {
-        fontFamily: 'sans-serif',
-        fontSize: '24px',
-        color: '#f2f2f2',
-      })
+      .text(700, 30, 'Jeu de bloc : prototype', { fontFamily: 'sans-serif', fontSize: '24px', color: '#f2f2f2' })
       .setOrigin(0.5);
+    this.add.text(110, 20, 'Force', { fontFamily: 'sans-serif', fontSize: '16px', color: '#f2f2f2' });
 
     this.gPrises = this.add.graphics();
     this.gGrimpeur = this.add.graphics();
+    this.gInterface = this.add.graphics();
 
+    this.texteEquilibre = this.add
+      .text(1290, 30, '', { fontFamily: 'sans-serif', fontSize: '18px', color: '#ffffff' })
+      .setOrigin(1, 0.5);
     this.texteStatut = this.add
       .text(700, 950, '', { fontFamily: 'sans-serif', fontSize: '20px', color: '#ffffff' })
       .setOrigin(0.5);
@@ -67,19 +89,49 @@ export class MurScene extends Phaser.Scene {
         color: '#ffffff',
         backgroundColor: '#000000cc',
         padding: { x: 8, y: 6 },
-        wordWrap: { width: 260 },
+        wordWrap: { width: 280 },
       })
       .setDepth(10)
+      .setVisible(false);
+    this.texteChute = this.add
+      .text(700, 480, 'Chute !\nClique pour recommencer', {
+        fontFamily: 'sans-serif',
+        fontSize: '48px',
+        color: '#ffffff',
+        align: 'center',
+        backgroundColor: '#000000aa',
+        padding: { x: 30, y: 20 },
+      })
+      .setOrigin(0.5)
+      .setDepth(20)
       .setVisible(false);
 
     const posture = resoudrePosture(this.appuis(this.placement), { x: 725, y: 720 });
     if (!posture) throw new Error('La position de départ est impossible');
+    this.postureDepart = posture;
     this.posture = posture;
+    this.bilanActuel = this.calculerBilan();
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.clic(p.worldX, p.worldY));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.survoler(p.worldX, p.worldY));
+    this.input.on('pointerup', () => this.lacher());
     this.input.keyboard?.on('keydown-ESC', () => this.choisir(null));
+  }
 
+  update(_temps: number, delta: number): void {
+    if (!this.tombe) {
+      const b = (this.bilanActuel = this.calculerBilan());
+      const dt = delta / 1000;
+      if (b.etat === 'bascule') {
+        this.force -= FORCE.perteBascule * dt;
+      } else if (b.effort > FORCE.seuilRepos) {
+        this.force -= (b.effort - FORCE.seuilRepos) * FORCE.perte * dt;
+      } else {
+        this.force += (FORCE.seuilRepos - b.effort) * FORCE.recuperation * dt;
+      }
+      this.force = Math.min(this.force, 100);
+      if (this.force <= 0) this.chuter();
+    }
     this.redessiner();
   }
 
@@ -92,6 +144,17 @@ export class MurScene extends Phaser.Scene {
       a[m] = { x: prise.x, y: prise.y };
     }
     return a;
+  }
+
+  private types(): Record<Membre, TypePrise> {
+    const t = {} as Record<Membre, TypePrise>;
+    for (const m of MEMBRES) t[m] = PRISES[this.placement[m]].type;
+    return t;
+  }
+
+  private calculerBilan(sans?: Membre): Bilan {
+    const actifs = sans ? MEMBRES.filter((m) => m !== sans) : MEMBRES;
+    return bilan(this.posture, this.appuis(this.placement), this.types(), actifs);
   }
 
   /** La posture si le membre allait sur cette prise, ou null si c'est hors de portée. */
@@ -111,16 +174,19 @@ export class MurScene extends Phaser.Scene {
         if (this.essayer(membre, prise)) this.atteignables.add(prise.id);
       }
     }
-    this.redessiner();
   }
 
   private clic(x: number, y: number): void {
+    if (this.tombe) {
+      this.recommencer();
+      return;
+    }
+
     // 1. Clic sur une main ou un pied : on le sélectionne
     const appuis = this.appuis(this.placement);
     let plusProche: Membre | null = null;
     let dMin = RAYON_EXTREMITE;
     for (const m of MEMBRES) {
-      // Décalage d'affichage quand deux membres partagent une prise
       const p = this.positionAffichee(m, appuis);
       const d = Math.hypot(p.x - x, p.y - y);
       if (d <= dMin) {
@@ -136,42 +202,93 @@ export class MurScene extends Phaser.Scene {
     // 2. Clic sur une prise avec un membre sélectionné : on le déplace
     const prise = this.priseSous(x, y);
     if (this.selection && prise) {
-      const posture = this.essayer(this.selection, prise);
-      if (posture) {
-        this.placement[this.selection] = prise.id;
-        this.posture = posture;
-        this.choisir(null);
-      } else {
-        this.texteStatut.setText(`${NOMS_MEMBRES[this.selection]} : cette prise est hors de portée.`);
-      }
+      this.deplacer(this.selection, prise);
       return;
     }
 
-    // 3. Clic ailleurs : on désélectionne
+    // 3. Clic sur le torse : on attrape le bassin pour le déplacer
+    if (distanceSegment({ x, y }, this.posture.bassin, this.posture.epaules) <= RAYON_TORSE) {
+      this.glisse = true;
+      return;
+    }
+
+    // 4. Clic ailleurs : on désélectionne
     this.choisir(null);
   }
 
-  private survoler(x: number, y: number): void {
-    const prise = this.priseSous(x, y);
-    if (prise === this.survol) {
-      if (prise) this.placerBulle(x, y);
+  private deplacer(membre: Membre, prise: Prise): void {
+    const posture = this.essayer(membre, prise);
+    if (!posture) {
+      this.afficherMessage(`${NOMS_MEMBRES[membre]} : cette prise est hors de portée.`);
       return;
     }
-    this.survol = prise;
-    if (prise) {
-      const info = TYPES[prise.type];
-      this.texteSurvol.setText(`${info.nom}\n${info.description}`).setVisible(true);
-      this.placerBulle(x, y);
-    } else {
-      this.texteSurvol.setVisible(false);
+    // Pendant le mouvement, on ne tient que sur 3 appuis
+    const sur3 = this.calculerBilan(membre);
+    if (sur3.etat === 'bascule') {
+      this.chuter();
+      return;
     }
-    this.redessinerPrises();
+    this.force -= FORCE.coutMouvement * sur3.effort;
+    this.placement[membre] = prise.id;
+    this.posture = posture;
+    this.choisir(null);
+    if (this.force <= 0) this.chuter();
   }
 
-  private placerBulle(x: number, y: number): void {
-    const largeur = this.texteSurvol.width;
-    const bx = x + 20 + largeur > 1390 ? x - 20 - largeur : x + 20;
-    this.texteSurvol.setPosition(bx, y + 20);
+  private survoler(x: number, y: number): void {
+    if (this.glisse && !this.tombe) {
+      const posture = resoudrePosture(this.appuis(this.placement), { x, y }, 0);
+      if (posture) this.posture = posture;
+    }
+
+    const prise = this.priseSous(x, y);
+    if (prise !== this.survol) {
+      this.survol = prise;
+      if (prise) {
+        const info = TYPES[prise.type];
+        const tenue = TENUE[prise.type];
+        this.texteSurvol
+          .setText(
+            `${info.nom}\n${info.description}\nTenue : main ${Math.round(tenue.main * 100)} %, pied ${Math.round(tenue.pied * 100)} %`,
+          )
+          .setVisible(true);
+      } else {
+        this.texteSurvol.setVisible(false);
+      }
+    }
+    if (prise) {
+      const largeur = this.texteSurvol.width;
+      const bx = x + 20 + largeur > 1390 ? x - 20 - largeur : x + 20;
+      this.texteSurvol.setPosition(bx, y + 20);
+    }
+  }
+
+  private lacher(): void {
+    if (!this.glisse) return;
+    this.glisse = false;
+    // La portée a changé avec la nouvelle position du bassin
+    if (this.selection) this.choisir(this.selection);
+  }
+
+  private chuter(): void {
+    this.tombe = true;
+    this.glisse = false;
+    this.force = Math.max(this.force, 0);
+    this.choisir(null);
+    this.texteChute.setVisible(true);
+    this.cameras.main.shake(250, 0.008);
+  }
+
+  private recommencer(): void {
+    this.tombe = false;
+    this.force = 100;
+    this.placement = { ...DEPART };
+    this.posture = this.postureDepart;
+    this.texteChute.setVisible(false);
+  }
+
+  private afficherMessage(texte: string): void {
+    this.messageTemporaire = { texte, jusqua: this.time.now + 2000 };
   }
 
   private priseSous(x: number, y: number): Prise | null {
@@ -195,16 +312,24 @@ export class MurScene extends Phaser.Scene {
   private redessiner(): void {
     this.redessinerPrises();
     this.redessinerGrimpeur();
+    this.redessinerInterface();
+    this.texteStatut.setText(this.statut());
+  }
+
+  private statut(): string {
+    if (this.tombe) return 'Tu es tombé. Clique pour recommencer.';
+    if (this.messageTemporaire && this.time.now < this.messageTemporaire.jusqua) return this.messageTemporaire.texte;
+    if (this.glisse) return 'Déplace le bassin pour mettre ton poids au-dessus des pieds.';
     if (this.selection) {
+      if (this.calculerBilan(this.selection).etat === 'bascule') {
+        return `Attention : sans la ${NOMS_MEMBRES[this.selection].toLowerCase()}, tu pivotes et tu tombes !`;
+      }
       const n = this.atteignables.size;
-      this.texteStatut.setText(
-        n > 0
-          ? `${NOMS_MEMBRES[this.selection]} : clique une prise entourée de blanc (${n} à portée).`
-          : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`,
-      );
-    } else {
-      this.texteStatut.setText('Clique une main (rose) ou un pied (bleu) pour le déplacer.');
+      return n > 0
+        ? `${NOMS_MEMBRES[this.selection]} : clique une prise entourée de blanc (${n} à portée).`
+        : `${NOMS_MEMBRES[this.selection]} : aucune prise à portée d'ici.`;
     }
+    return 'Clique une main (rose) ou un pied (bleu) pour le déplacer, ou glisse le torse pour te rééquilibrer.';
   }
 
   private redessinerPrises(): void {
@@ -250,7 +375,7 @@ export class MurScene extends Phaser.Scene {
     g.clear();
     const appuis = this.appuis(this.placement);
     const { bassin, epaules } = this.posture;
-    const couleurCorps = 0x2b2b33;
+    const couleurCorps = this.tombe ? 0x7a2b2b : this.glisse ? 0x3a3a55 : 0x2b2b33;
 
     // Membres
     for (const m of MEMBRES) {
@@ -276,15 +401,56 @@ export class MurScene extends Phaser.Scene {
     g.fillStyle(couleurCorps, 1);
     g.fillCircle(epaules.x + (dx / n) * 26, epaules.y + (dy / n) * 26, 16);
 
-    // Mains et pieds (cliquables)
+    // Mains et pieds : le contour montre l'effort du membre (vert, orange, rouge)
+    const charges = this.bilanActuel.charges;
     for (const m of MEMBRES) {
       const p = this.positionAffichee(m, appuis);
       const choisi = this.selection === m;
-      g.fillStyle(COULEURS_MEMBRES[m], 1);
+      const estMain = m === 'mainG' || m === 'mainD';
+      const c = (charges[m] ?? 0) * (estMain ? 1 : 0.5);
+      const couleurEffort = c < 0.3 ? 0x4cd964 : c < 0.6 ? 0xffa630 : 0xff4d4d;
+      g.lineStyle(4, couleurEffort, 1);
+      g.strokeCircle(p.x, p.y, choisi ? 15 : 12);
+      g.fillStyle(estMain ? 0xff7ab8 : 0x7ae0ff, 1);
       g.fillCircle(p.x, p.y, choisi ? 11 : 8);
       g.lineStyle(choisi ? 3 : 2, choisi ? 0xffffff : 0x000000, 1);
       g.strokeCircle(p.x, p.y, choisi ? 11 : 8);
     }
+  }
+
+  private redessinerInterface(): void {
+    const g = this.gInterface;
+    g.clear();
+    const b = this.bilanActuel;
+    const couleurEtat = COULEURS_ETAT[b.etat];
+
+    // Zone des pieds et aplomb du centre de gravité
+    if (b.zonePieds && !this.tombe) {
+      const appuis = this.appuis(this.placement);
+      const yPieds = Math.max(appuis.piedG.y, appuis.piedD.y) + 22;
+      g.lineStyle(6, couleurEtat, 0.8);
+      g.lineBetween(b.zonePieds[0] - 4, yPieds, b.zonePieds[1] + 4, yPieds);
+      g.lineStyle(2, couleurEtat, 0.8);
+      for (let y = b.centre.y + 10; y < yPieds - 6; y += 14) {
+        g.lineBetween(b.centre.x, y, b.centre.x, Math.min(y + 7, yPieds - 6));
+      }
+    }
+    // Centre de gravité
+    g.fillStyle(0xffffff, 1);
+    g.fillCircle(b.centre.x, b.centre.y, 7);
+    g.fillStyle(0x000000, 1);
+    g.slice(b.centre.x, b.centre.y, 7, 0, Math.PI / 2, false).fillPath();
+    g.slice(b.centre.x, b.centre.y, 7, Math.PI, Math.PI * 1.5, false).fillPath();
+
+    // Jauge de force
+    const f = Math.max(this.force, 0) / 100;
+    g.fillStyle(0x000000, 0.6);
+    g.fillRect(160, 20, 240, 20);
+    g.fillStyle(f > 0.5 ? 0x4cd964 : f > 0.25 ? 0xffa630 : 0xff4d4d, 1);
+    g.fillRect(162, 22, 236 * f, 16);
+
+    this.texteEquilibre.setText(this.tombe ? '' : TEXTES_ETAT[b.etat]);
+    this.texteEquilibre.setColor('#' + couleurEtat.toString(16).padStart(6, '0'));
   }
 
   private dessinerMur(): void {
@@ -322,4 +488,12 @@ export class MurScene extends Phaser.Scene {
     g.fillStyle(0x2f5d8a, 1);
     g.fillRoundedRect(MUR.x - 40, MUR.y + MUR.hauteur, MUR.largeur + 80, 60, 10);
   }
+}
+
+function distanceSegment(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy || 1;
+  const t = Math.min(Math.max(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0), 1);
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
