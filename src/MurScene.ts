@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 
-// Dimensions du mur, en pixels du jeu (le canevas fait 800 x 1000).
-const MUR = { x: 100, y: 60, largeur: 600, hauteur: 860 };
+// Dimensions du mur, en pixels du jeu (le canevas fait 1400 x 1000).
+const MUR = { x: 100, y: 60, largeur: 1200, hauteur: 860 };
 const PAS_GRILLE = 50; // trous de vis tous les 50 px, comme sur un vrai pan
 
 export class MurScene extends Phaser.Scene {
@@ -14,7 +14,7 @@ export class MurScene extends Phaser.Scene {
     this.dessinerSol();
 
     this.add
-      .text(400, 30, 'Jeu de bloc : prototype', {
+      .text(700, 30, 'Jeu de bloc : prototype', {
         fontFamily: 'sans-serif',
         fontSize: '24px',
         color: '#f2f2f2',
@@ -29,12 +29,14 @@ export class MurScene extends Phaser.Scene {
     g.fillStyle(0xc9a26b, 1);
     g.fillRect(MUR.x, MUR.y, MUR.largeur, MUR.hauteur);
 
-    // Joints entre les panneaux (un tous les 200 px)
+    // Joints entre les panneaux (200 px de haut, 300 px de large)
     g.lineStyle(2, 0x9c7a4a, 1);
     for (let y = MUR.y + 200; y < MUR.y + MUR.hauteur; y += 200) {
       g.lineBetween(MUR.x, y, MUR.x + MUR.largeur, y);
     }
-    g.lineBetween(MUR.x + MUR.largeur / 2, MUR.y, MUR.x + MUR.largeur / 2, MUR.y + MUR.hauteur);
+    for (let x = MUR.x + 300; x < MUR.x + MUR.largeur; x += 300) {
+      g.lineBetween(x, MUR.y, x, MUR.y + MUR.hauteur);
+    }
 
     // Trous de vis : c'est là que les prises viendront se fixer
     g.fillStyle(0x5a4630, 1);

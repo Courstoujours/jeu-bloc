@@ -4,7 +4,7 @@ import { MurScene } from './MurScene';
 new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'jeu',
-  width: 800,
+  width: 1400,
   height: 1000,
   backgroundColor: '#1d1f24',
   scale: {
